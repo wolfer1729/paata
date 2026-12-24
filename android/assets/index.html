@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'">
+<title>Paata</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="shell" class="empty">
+  <section id="browser" aria-label="Files">
+    <nav id="tabs" aria-label="Sections">
+      <button data-view="all">All media</button>
+      <button data-view="folders">Folders</button>
+      <button data-view="playlists">Playlists</button>
+      <button data-view="sources">Sources</button>
+    </nav>
+    <div id="media-view">
+      <nav id="crumbs" aria-label="Folder"></nav>
+      <div id="tools">
+        <input id="filter" type="search" placeholder="Search" aria-label="Search">
+        <select id="sort" aria-label="Sort by">
+          <option value="name">Name</option><option value="newest">Newest</option><option value="largest">Largest</option>
+        </select>
+        <button id="play-all" class="primary">Play all</button>
+      </div>
+      <div id="list-tools">
+        <button id="new-list">New playlist</button>
+        <button id="rename-list">Rename</button>
+        <button id="delete-list">Delete</button>
+        <button id="add-all">Add all to playlist</button>
+      </div>
+      <p id="status" role="status"></p>
+      <ul id="files"></ul>
+    </div>
+    <div id="sources-view" hidden>
+      <form id="add-form">
+        <label for="links">Add TeraBox folder links</label>
+        <textarea id="links" rows="3" placeholder="Paste one or more links" autocapitalize="off" spellcheck="false"></textarea>
+        <button class="primary">Add</button>
+        <p class="error" id="add-error" role="alert"></p>
+      </form>
+      <h2>Your sources</h2>
+      <p id="no-sources">No links yet. Everything you add here appears in All media.</p>
+      <ul id="sources"></ul>
+      <button id="refresh">Refresh all</button>
+      <h2>TeraBox sign-in</h2>
+      <p id="account"></p>
+      <div id="signed-out">
+        <select id="host" aria-label="TeraBox address"></select>
+        <button id="signin-go">Sign in</button>
+      </div>
+      <button id="logout">Sign out</button>
+      <p class="error" id="signin-error" role="alert"></p>
+    </div>
+  </section>
+
+  <section id="stage" aria-label="Player">
+    <div id="screen">
+      <video id="video" playsinline></video>
+      <img id="image" alt="" hidden>
+      <p id="placeholder">Pick something to play</p>
+      <div id="message" role="alert" hidden><p id="message-text"></p><button id="message-action" hidden></button></div>
+    </div>
+    <div id="controls">
+      <div id="now">Nothing playing</div>
+      <div id="timeline">
+        <span id="elapsed">0:00</span>
+        <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+        <span id="total">0:00</span>
+      </div>
+      <div id="transport">
+        <button id="prev" title="Previous" aria-label="Previous">⏮︎</button>
+        <button id="back" title="Back 10 seconds" aria-label="Back 10 seconds">−10</button>
+        <button id="play" class="primary" title="Play or pause" aria-label="Play">▶︎</button>
+        <button id="ahead" title="Forward 10 seconds" aria-label="Forward 10 seconds">+10</button>
+        <button id="next" title="Next" aria-label="Next">⏭︎</button>
+        <button id="full" title="Full screen">Full screen</button>
+      </div>
+      <div id="options">
+        <select id="quality" aria-label="Quality">
+          <option value="auto">Quality: auto</option><option value="original">Original</option>
+          <option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option>
+        </select>
+        <select id="speed" aria-label="Speed">
+          <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>Speed: 1×</option>
+          <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+        </select>
+        <button id="shuffle" aria-pressed="false" title="Shuffle">Shuffle</button>
+        <button id="repeat" title="Repeat">Repeat: off</button>
+        <button id="subs" aria-pressed="true" title="Subtitles" hidden>Subtitles</button>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="menu" aria-labelledby="menu-title">
+  <form id="menu-form">
+    <h2 id="menu-title"></h2>
+    <input id="menu-name" type="text" maxlength="80" aria-labelledby="menu-title" autocomplete="off">
+    <div id="menu-items"></div>
+    <button type="button" id="menu-cancel">Cancel</button>
+  </form>
+</dialog>
+<script src="hls.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

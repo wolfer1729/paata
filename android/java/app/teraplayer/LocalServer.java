@@ -1,0 +1,305 @@
+package app.teraplayer;
+
+import java.io.BufferedOutputStream;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Serves the player UI and relays media from TeraBox. Listens on the phone
+ * itself only, under a secret path, so other apps cannot use the session.
+ */
+final class LocalServer {
+    private static final int PORT = 47863; // fixed, because saved positions belong to the address
+    private static final Pattern URI_ATTRIBUTE = Pattern.compile("URI=\"([^\"]+)\"");
+    private static final Map<String, String> MIME = new HashMap<>();
+    static {
+        String[] types = {
+            "html=text/html; charset=utf-8", "css=text/css; charset=utf-8", "js=text/javascript; charset=utf-8",
+            "mp4=video/mp4", "m4v=video/mp4", "mov=video/mp4", "webm=video/webm", "mkv=video/webm", "ogv=video/ogg",
+            "mp3=audio/mpeg", "m4a=audio/mp4", "aac=audio/aac", "flac=audio/flac", "wav=audio/wav", "ogg=audio/ogg", "opus=audio/ogg",
+            "jpg=image/jpeg", "jpeg=image/jpeg", "png=image/png", "gif=image/gif", "webp=image/webp", "bmp=image/bmp",
+        };
+        for (String t : types) MIME.put(t.substring(0, t.indexOf('=')), t.substring(t.indexOf('=') + 1));
+    }
+
+    private final Platform platform;
+    private final String[] hosts;
+    private final String prefix;
+    private final ServerSocket socket;
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private volatile TeraBox api;
+
+    LocalServer(Platform platform, String... hosts) throws IOException {
+        this.platform = platform;
+        this.hosts = hosts;
+        String token = platform.get("token", "");
+        if (token.isEmpty()) {
+            token = UUID.randomUUID().toString();
+            platform.put("token", token);
+        }
+        prefix = "/" + token + "/";
+        api = new TeraBox(platform, platform.get("host", hosts[0]));
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        ServerSocket s;
+        try {
+            s = new ServerSocket(PORT, 50, local);
+        } catch (IOException busy) {
+            s = new ServerSocket(0, 50, local);
+        }
+        socket = s;
+        pool.execute(this::accept);
+    }
+
+    String url() { return "http://127.0.0.1:" + socket.getLocalPort() + prefix; }
+
+    void close() {
+        try { socket.close(); } catch (IOException ignored) { }
+        pool.shutdownNow();
+    }
+
+    /** Switches to the address the user signed in on, if the session really works there. */
+    void signedIn(String host) throws Exception {
+        TeraBox candidate = new TeraBox(platform, host);
+        candidate.list("/");
+        platform.put("host", host);
+        api = candidate;
+    }
+
+    private void accept() {
+        while (!socket.isClosed()) {
+            try {
+                Socket client = socket.accept();
+                pool.execute(() -> serve(client));
+            } catch (IOException | java.util.concurrent.RejectedExecutionException e) {
+                // closed, or a client that gave up; the loop condition decides
+            }
+        }
+    }
+
+    // ---------- requests ----------
+
+    private static String readLine(InputStream in) throws IOException {
+        StringBuilder line = new StringBuilder();
+        for (int c; (c = in.read()) != -1 && c != '\n'; ) {
+            if (c != '\r') line.append((char) c);
+            if (line.length() > 32768) throw new IOException("Request too long");
+        }
+        return line.toString();
+    }
+
+    private void serve(Socket client) {
+        try (Socket s = client) {
+            s.setSoTimeout(15000);
+            InputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = new BufferedOutputStream(s.getOutputStream(), 65536);
+            String[] request = readLine(in).split(" ");
+            String range = null;
+            int length = 0;
+            for (String h; !(h = readLine(in)).isEmpty(); ) {
+                if (h.toLowerCase(Locale.ROOT).startsWith("range:")) range = h.substring(6).trim();
+                if (h.toLowerCase(Locale.ROOT).startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
+            }
+            if (request.length < 2) return;
+            if (!request[1].startsWith(prefix) || length < 0 || length > 16_000_000) {
+                send(out, 404, "text/plain", "Not found");
+                return;
+            }
+            String target = request[1].substring(prefix.length());
+            int q = target.indexOf('?');
+            Map<String, String> query = new HashMap<>();
+            if (q >= 0) parse(target.substring(q + 1), query);
+            if (length > 0) {
+                byte[] body = new byte[length];
+                new DataInputStream(in).readFully(body);
+                parse(new String(body, "UTF-8"), query);
+            }
+            route(q >= 0 ? target.substring(0, q) : target, query, range, out);
+        } catch (IOException | NumberFormatException e) {
+            // the player closed the connection, which it does on every seek
+        }
+    }
+
+    private static void parse(String pairs, Map<String, String> into) throws IOException {
+        for (String pair : pairs.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) into.put(pair.substring(0, eq), URLDecoder.decode(pair.substring(eq + 1), "UTF-8"));
+        }
+    }
+
+    private void route(String path, Map<String, String> q, String range, OutputStream out) throws IOException {
+        TeraBox box = api;
+        HttpURLConnection upstream = null;
+        try {
+            if (path.startsWith("api/")) {
+                send(out, 200, "application/json; charset=utf-8", call(path.substring(4), q));
+                return;
+            }
+            switch (path) {
+                case "media":
+                    upstream = box.media(q.get("path"), range);
+                    break;
+                case "hls":
+                    send(out, 200, "application/vnd.apple.mpegurl",
+                            rewrite(box.playlist(q.get("path"), q.get("q")), box.host + "/api/streaming"));
+                    return;
+                case "segment":
+                    upstream = box.open(q.get("u"), null, range);
+                    String type = upstream.getContentType();
+                    if (upstream.getResponseCode() == 200 && type != null && type.toLowerCase(Locale.ROOT).contains("mpegurl")) {
+                        send(out, 200, "application/vnd.apple.mpegurl",
+                                rewrite(TeraBox.readText(upstream.getInputStream()), upstream.getURL().toString()));
+                        return;
+                    }
+                    break;
+                default:
+                    asset(path.isEmpty() ? "index.html" : path, out);
+                    return;
+            }
+        } catch (TeraBox.ApiException e) {
+            if (upstream != null) upstream.disconnect();
+            // hls.js retries 5xx but not 4xx, so a missing quality falls through at once
+            int status = "LOGIN".equals(e.code) ? 401 : "NOSTREAM".equals(e.code) || "MISSING".equals(e.code) ? 404 : 502;
+            send(out, status, "text/plain; charset=utf-8", e.getMessage());
+            return;
+        } catch (Exception e) {
+            if (upstream != null) upstream.disconnect();
+            send(out, 502, "text/plain; charset=utf-8", "Unexpected reply from TeraBox.");
+            return;
+        }
+        try {
+            relay(upstream, MIME.get(extension(q.get("path"))), out);
+        } finally {
+            upstream.disconnect();
+        }
+    }
+
+    private String call(String name, Map<String, String> q) {
+        try {
+            Object value = true;
+            switch (name) {
+                case "state":
+                    String cookies = platform.cookies(api.host + "/");
+                    value = new JSONObject()
+                            .put("hosts", new JSONArray(java.util.Arrays.asList(hosts)))
+                            .put("sources", new JSONArray(platform.get("sources", "[]")))
+                            .put("playlists", new JSONArray(platform.get("playlists", "[]")))
+                            .put("signedIn", cookies != null && cookies.contains("ndus="));
+                    break;
+                case "list": value = api.list(q.get("dir")); break;
+                case "sources": platform.put("sources", new JSONArray(q.get("list")).toString()); break;
+                case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
+                case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
+                case "check": api.link(q.get("path"), true); break; // why a file will not play
+                case "verify":
+                    if (!q.get("id").matches("[A-Za-z0-9_-]+")) throw new IOException("Unknown link.");
+                    platform.verify(api.host + "/sharing/link?surl=" + q.get("id"));
+                    break;
+                case "logout": platform.clearCookies(); api = new TeraBox(platform, api.host); break;
+                case "login":
+                    if (!java.util.Arrays.asList(hosts).contains(q.get("host"))) throw new IOException("Unknown TeraBox address.");
+                    platform.login(q.get("host"));
+                    break;
+                default: throw new IOException("Unknown request.");
+            }
+            return new JSONObject().put("value", value).toString();
+        } catch (Exception e) {
+            String code = e instanceof TeraBox.ApiException ? ((TeraBox.ApiException) e).code : "APP";
+            return "{\"error\":{\"code\":" + JSONObject.quote(code) + ",\"message\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}}";
+        }
+    }
+
+    // ---------- responses ----------
+
+    private static String extension(String path) {
+        return path == null ? "" : path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+    }
+
+    /** Points every address in a playlist back at this server. */
+    static String rewrite(String playlist, String base) throws IOException {
+        StringBuilder out = new StringBuilder();
+        for (String line : playlist.split("\r?\n")) {
+            if (line.startsWith("#")) {
+                Matcher m = URI_ATTRIBUTE.matcher(line);
+                StringBuffer tag = new StringBuffer();
+                while (m.find()) m.appendReplacement(tag, Matcher.quoteReplacement("URI=\"" + segment(base, m.group(1)) + "\""));
+                line = m.appendTail(tag).toString();
+            } else if (!line.trim().isEmpty()) {
+                line = segment(base, line.trim());
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString();
+    }
+
+    private static String segment(String base, String uri) throws IOException {
+        return "segment?u=" + TeraBox.enc(new URL(new URL(base), uri).toString());
+    }
+
+    private void asset(String name, OutputStream out) throws IOException {
+        InputStream in;
+        try {
+            if (name.contains("/")) throw new IOException("No such file");
+            in = platform.asset(name);
+        } catch (IOException e) {
+            send(out, 404, "text/plain", "Not found");
+            return;
+        }
+        try (InputStream body = in) {
+            head(out, 200, MIME.get(extension(name)), null);
+            copy(body, out);
+        }
+    }
+
+    private static void relay(HttpURLConnection up, String type, OutputStream out) throws IOException {
+        int status = up.getResponseCode();
+        StringBuilder extra = new StringBuilder();
+        for (String h : new String[] {"Content-Length", "Content-Range", "Accept-Ranges"}) {
+            String v = up.getHeaderField(h);
+            if (v != null) extra.append(h).append(": ").append(v).append("\r\n");
+        }
+        InputStream body = status >= 400 ? up.getErrorStream() : up.getInputStream();
+        head(out, status, type != null ? type : up.getContentType(), extra.toString());
+        if (body != null) copy(body, out); else out.flush();
+    }
+
+    private static void send(OutputStream out, int status, String type, String body) throws IOException {
+        byte[] bytes = body.getBytes("UTF-8");
+        head(out, status, type, "Content-Length: " + bytes.length + "\r\n");
+        copy(new ByteArrayInputStream(bytes), out);
+    }
+
+    private static void head(OutputStream out, int status, String type, String extra) throws IOException {
+        out.write(("HTTP/1.1 " + status + " -\r\nConnection: close\r\nCache-Control: no-store\r\n"
+                + "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
+                + (type == null ? "" : "Content-Type: " + type + "\r\n") + (extra == null ? "" : extra) + "\r\n").getBytes("UTF-8"));
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[65536];
+        for (int n; (n = in.read(buf)) > 0; ) {
+            out.write(buf, 0, n);
+            out.flush();
+        }
+        out.flush();
+    }
+}

@@ -1,0 +1,219 @@
+'use strict';
+// End-to-end check: the app's real screen and Java server against a fake TeraBox.
+// Only the thin Android layer (MainActivity, LoginActivity) is not covered. See README.
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, execFileSync } = require('node:child_process');
+const assert = require('node:assert/strict');
+const { app, BrowserWindow } = require('electron');
+
+const MEDIA = process.env.TEST_MEDIA || path.join(__dirname, 'media');
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'tbx-test-')));
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+const f = (p, extra) => ({ path: p, server_filename: path.posix.basename(p), isdir: 0, size: 5e6, server_mtime: 1, ...extra });
+const TREE = {
+  '/': [f('/Shows', { isdir: 1 }), f('/notes.pdf')],
+  '/Shows': [f('/Shows/Ep 10.mp4'), f('/Shows/Ep 2 & #1.mp4'), f('/Shows/Ep 2 & #1.srt'), f('/Shows/song.mp3'), f('/Shows/pic.png')],
+};
+const SHARES = {
+  songsAAAA: { '': [f('/Album', { isdir: 1 })], '/Album': [f('/Album/one.mp3'), f('/Album/CD2', { isdir: 1 })], '/Album/CD2': [f('/Album/CD2/two.mp3')] },
+  filmsBBBB: { '': [f('/Film.mp4'), f('/Film.srt'), f('/readme.txt')] },
+  lockedCCC: null,
+};
+const SRT = '1\n00:00:00,000 --> 00:00:09,000\nHello subtitle\n';
+const seen = { ranges: 0, segments: 0, expired: 0 };
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  let body = '';
+  req.on('data', (d) => { body += d; }).on('end', () => {
+    const form = new URLSearchParams(body);
+    const json = (o) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
+    if (url.pathname === '/login') {
+      res.setHeader('Content-Type', 'text/html');
+      return res.end('<script>setTimeout(()=>{document.cookie="ndus=ok; path=/; max-age=999";location="/main"},300)</script>');
+    }
+    if (url.pathname === '/main') return res.end('home');
+    const dlink = (p) => `http://${req.headers.host}/dl?p=${encodeURIComponent(p)}&n=${Math.random()}`;
+    const signedIn = /ndus=ok/.test(req.headers.cookie || '');
+    if (url.pathname === '/share/list') {
+      const q = url.searchParams, share = SHARES[q.get('shorturl')];
+      if (share === undefined) return json({ errno: 140 });
+      if (!share) return json({ errno: -9 });
+      const all = share[q.get('root') ? '' : q.get('dir')];
+      if (!all) return json({ errno: 2 });
+      // Two per page, to prove paging works. Films only get links for signed-in visitors.
+      const at = (q.get('page') - 1) * 2;
+      return json({ errno: 0, list: all.slice(at, at + 2).map((x) => (x.isdir || (!signedIn && q.get('shorturl') === 'filmsBBBB') ? x : { ...x, dlink: dlink(x.path) })) });
+    }
+    if (url.pathname === '/dl' && !signedIn) { /* links work by themselves */ } else
+    if (!/ndus=ok/.test(req.headers.cookie || '')) return json({ errno: -6 });
+    if (url.pathname === '/api/list') {
+      const list = TREE[url.searchParams.get('dir')];
+      return json(list ? { errno: 0, list } : { errno: -9 });
+    }
+    if (url.pathname === '/api/filemetas') {
+      const [p] = JSON.parse(form.get('target'));
+      return json({ errno: 0, info: [{ fs_id: 1, dlink: `http://${req.headers.host}/dl?p=${encodeURIComponent(p)}&n=${Math.random()}` }] });
+    }
+    if (url.pathname === '/api/streaming') {
+      // Only Ep 2 has a converted stream, and only at 480p.
+      if (!url.searchParams.get('path').includes('Ep 2') || url.searchParams.get('type') !== 'M3U8_AUTO_480') return json({ errno: 31341 });
+      return res.end(fs.readFileSync(path.join(MEDIA, 'hls.m3u8'), 'utf8').replace(/^(?=[^#\s])/gm, '/seg/'));
+    }
+    if (url.pathname.startsWith('/seg/')) { seen.segments++; return res.end(fs.readFileSync(path.join(MEDIA, path.basename(url.pathname)))); }
+    if (url.pathname === '/dl') {
+      const p = url.searchParams.get('p');
+      if (p.endsWith('.srt')) return res.end(SRT);
+      if (p.includes('one.mp3') && !seen.expired) { seen.expired++; res.statusCode = 403; return res.end(); }
+      const data = fs.readFileSync(path.join(MEDIA, p.endsWith('.mp3') ? 'clip.mp3' : p.endsWith('.png') ? 'pic.png' : 'clip.mp4'));
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment');
+      const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+      if (!m) { res.setHeader('Content-Length', data.length); return res.end(data); }
+      seen.ranges++;
+      const end = m[2] ? Number(m[2]) : data.length - 1;
+      res.writeHead(206, { 'Content-Range': `bytes ${m[1]}-${end}/${data.length}`, 'Content-Length': end - m[1] + 1 });
+      return res.end(data.subarray(Number(m[1]), end + 1));
+    }
+    res.statusCode = 404; res.end();
+  });
+});
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function run(url) {
+  await app.whenReady();
+  const win = new BrowserWindow({ width: 400, height: 840, useContentSize: true });
+  await win.loadURL(url);
+  const js = (code) => win.webContents.executeJavaScript(code, true);
+  const until = async (label, code, ms = 15000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (await js(code).catch(() => false)) return console.log('ok  ', label);
+    throw new Error(`Timed out: ${label}\n${await js('document.body.innerText')}`);
+  };
+  const click = (name) => js(`[...document.querySelectorAll('#files .file')].find(b=>b.querySelector('.name').textContent===${JSON.stringify(name)}).click()`);
+  const shot = async (name) => { // optional, and never a reason to fail
+    if (!process.env.TEST_SHOTS) return;
+    await wait(500);
+    try {
+      fs.writeFileSync(path.join(process.env.TEST_SHOTS, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+    } catch (e) { console.log('no screenshot:', e.message); }
+  };
+
+  const names = `[...document.querySelectorAll('#files .name')].map((n) => n.textContent).join('|')`;
+  const tab = (name) => js(`document.querySelector('[data-view=${name}]').click()`);
+  await js(`window.calls = []; window.Android = { keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
+
+  await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
+  await js(`document.getElementById('links').value = 'https://www.1024terabox.com/s/1songsAAAA https://terabox.app/wap/share/filelist?surl=filmsBBBB hello/world'; document.querySelector('#add-form button').click()`);
+  await until('adds two links, refuses a wrong one', `sources.length === 2 && document.getElementById('add-error').textContent.includes('hello/world') && !Object.values(progress).some((p) => p.busy) && sources[0].name === 'Album'`);
+  await js(`document.getElementById('links').value = 'https://x.com/s/1lockedCCC https://x.com/s/1goneDDDDD'; document.querySelector('#add-form button').click()`);
+  await until('explains password and dead links', `/needs a password.*Open on TeraBox.*expired/s.test(document.getElementById('sources').innerText)`);
+  await shot('sources');
+  await tab('all');
+  await until('shows all media from every link and subfolder', `${names} === 'Film.mp4|one.mp3|two.mp3'`);
+
+  await click('one.mp3');
+  await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
+  assert.equal(seen.expired, 1);
+  await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true`);
+  await js(`video.currentTime = 40`);
+  await until('seeks', `video.currentTime > 40.3 && !video.seeking`);
+  assert.ok(seen.ranges > 0, 'range requests reach TeraBox');
+  await js(`video.pause()`);
+  await until('reports pause to the lock screen', `calls.at(-1)[1] === false && calls.at(-1)[3] > 50`);
+  await js(`video.play(); video.currentTime = video.duration - 0.5`);
+  await until('moves on to the next file', `current.name === 'two.mp3' && video.currentTime > 0.3`);
+  await js(`video.currentTime = 25`);
+  await until('at 25s', `video.currentTime > 25.2`);
+
+  await click('Film.mp4');
+  await until('offers sign-in when TeraBox gives visitors no link', `document.getElementById('message-action').textContent === 'Sign in' && !document.getElementById('message-action').hidden`);
+  await js(`document.getElementById('message-action').click()`);
+  await wait(500);
+  await js(`signedIn()`); // MainActivity does this after a successful sign-in
+  await until('plays it after sign-in', `current.name === 'Film.mp4' && video.currentTime > 0.5 && video.videoWidth > 0`);
+  await until('shows matching subtitle', `video.textTracks[0]?.mode === 'showing' && video.textTracks[0].activeCues?.[0]?.text === 'Hello subtitle'`);
+  await shot('playing');
+
+  win.webContents.reload();
+  await until('remembers sources and library', `sources.length === 4 && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
+  await click('two.mp3');
+  await until('resumes where it stopped', `video.currentTime > 24`);
+  await tab('folders');
+  await until('folders start at the sources', `${names}.includes('My TeraBox') && ${names}.includes('Album')`);
+  await click('Album'); await until('opens a source', `${names} === 'Album'`);
+  await click('Album'); await until('opens a subfolder', `${names} === 'CD2|one.mp3'`);
+  await until('back button goes up, then to All media', `goBack() && trail.length === 1 && goBack() && goBack() && view === 'all' && goBack() === false`);
+
+  await tab('folders');
+  await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
+  await click('Shows'); await until('natural order', `${names} === 'Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
+  await click('Ep 2 & #1.mp4');
+  await until('plays HLS after falling back to 480p', `video.currentTime > 0.5 && !!hls && video.videoWidth > 0`);
+  assert.ok(seen.segments > 0);
+  await js(`document.getElementById('next').click()`);
+  await until('falls back to the original file', `current.name === 'Ep 10.mp4' && !hls && video.currentTime > 0.3`);
+  await js(`window.calls = []; window.Android = { keepScreenOn() {}, nowPlaying() {}, stopped: () => calls.push('stopped') }; 0`);
+  await click('pic.png');
+  await until('shows a picture', `document.getElementById('image').naturalWidth > 0 && calls.at(-1) === 'stopped'`);
+
+  // Playlists
+  const more = (name) => js(`document.querySelector('[aria-label="Options for ${name}"]').click()`);
+  const pick = (label) => js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === '${label}').click()`);
+  const typeName = (name) => js(`document.getElementById('menu-name').value = '${name}'; document.querySelector('#menu-items .primary').click()`);
+  await tab('all');
+  await more('two.mp3'); await pick('Add to playlist…'); await shot('menu'); await pick('New playlist…'); await typeName('Road trip');
+  await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
+  await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
+  await tab('playlists');
+  await until('creates a playlist', `${names} === 'Road trip' && playlists[0].files.length === 2`);
+  await click('Road trip');
+  await until('keeps the order files were added in', `${names} === 'two.mp3|one.mp3'`);
+  await shot('playlist');
+  await more('one.mp3'); await pick('Move up');
+  await until('reorders', `${names} === 'one.mp3|two.mp3'`);
+  await js(`document.getElementById('play-all').click()`);
+  await until('plays a playlist in order', `current.name === 'one.mp3' && queue.length === 2 && video.currentTime > 0.3`);
+  await tab('all'); await more('Film.mp4'); await pick('Play next');
+  await js(`step(1)`); await until('Play next comes first', `current.name === 'Film.mp4'`);
+  await js(`step(1)`); await until('then the playlist goes on', `current.name === 'two.mp3'`);
+  await tab('playlists'); await click('Road trip');
+  await js(`document.getElementById('rename-list').click()`); await typeName('Drive');
+  await more('one.mp3'); await pick('Remove from this playlist');
+  await js(`addTo(playlists[0], Array.from({ length: 2000 }, (_, i) => ({ path: 'share:x:/long folder name/' + i, name: 'n' + i, kind: 'audio' })))`);
+  await wait(500);
+  win.webContents.reload();
+  await until('saves playlists, even long ones', `playlists[0]?.name === 'Drive' && playlists[0].files.length === 2001`);
+  await tab('playlists'); await click('Drive');
+  await js(`document.getElementById('delete-list').click()`); await pick('Delete playlist');
+  await until('deletes a playlist', `playlists.length === 0 && ${names} === ''`);
+
+  await tab('sources');
+  await js(`[...document.querySelectorAll('#sources li')][0].querySelector('button:last-child').click()`);
+  await tab('all');
+  await until('removing a source removes its media', `sources.length === 3 && ${names} === 'Film.mp4'`);
+  await js(`document.getElementById('logout').click()`);
+  await until('signs out', `!signedInNow`);
+  assert.equal((await js(`call('list', { dir: '/' })`)).error.code, 'LOGIN');
+  assert.equal((await fetch(new URL('/', url))).status, 404, 'no access without the secret path');
+  assert.equal((await fetch(new URL('/wrong/api/state', url))).status, 404);
+  console.log('All checks passed');
+}
+
+server.listen(0, '127.0.0.1', () => {
+  const jdk = process.env.JAVA_HOME || 'C:/Program Files/Android/Android Studio/jbr';
+  const root = path.join(__dirname, '..');
+  const src = 'android/java/app/teraplayer';
+  execFileSync(path.join(jdk, 'bin', 'javac'), ['-nowarn', '-XDignore.symbol.file', '-cp', 'test/lib/json.jar', '-d', 'build/test',
+    ...['Platform', 'TeraBox', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
+  const java = spawn(path.join(jdk, 'bin', 'java'), ['-cp', ['build/test', 'test/lib/json.jar'].join(path.delimiter),
+    'app.teraplayer.DevServer', `http://127.0.0.1:${server.address().port}`, 'android/assets'], { cwd: root });
+  const finish = (code) => { java.kill(); app.exit(code); };
+  java.stderr.pipe(process.stderr);
+  java.on('error', (e) => { console.error(e); finish(1); });
+  java.stdout.once('data', (d) => run(String(d).trim()).then(() => finish(0), (e) => { console.error(e); finish(1); }));
+});

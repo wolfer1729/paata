@@ -1,0 +1,19 @@
+package app.teraplayer;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+/** What the server needs from its surroundings, so it also runs in desktop tests. */
+interface Platform {
+    /** Cookie header value for this URL, or null. */
+    String cookies(String url);
+    void clearCookies();
+    InputStream asset(String name) throws IOException;
+    String get(String key, String fallback);
+    void put(String key, String value);
+    /** Opens TeraBox's sign-in page; the UI reloads once it succeeds. */
+    void login(String host);
+    /** Shows a shared link on TeraBox's page, for a password or a human check. */
+    void verify(String url);
+    String userAgent();
+}

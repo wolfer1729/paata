@@ -1,0 +1,6 @@
+node_modules/
+test/media/
+test/lib/
+build/
+dist/
+signing/
