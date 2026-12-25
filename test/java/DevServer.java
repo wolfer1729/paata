@@ -24,6 +24,7 @@ final class DevServer {
 
     public static void main(String[] args) throws Exception {
         checkCookies();
+        if (!LocalServer.newer("1.10.0", "1.9.9") || LocalServer.newer("1.7.0", "1.7.0") || LocalServer.newer("1.7", "1.7.1")) throw new AssertionError("version order");
         String host = args[0];
         Map<String, String> store = new ConcurrentHashMap<>();
         String[] cookie = {null};
@@ -36,6 +37,9 @@ final class DevServer {
             @Override public void put(String key, String value) { store.put(key, value); }
             @Override public File covers() { File d = new File("build/test-covers"); d.mkdirs(); return d; }
             @Override public byte[] shrink(byte[] picture) { return picture; }
+            @Override public String version() { return "1.10.0"; }
+            @Override public String releases() { return host + "/releases"; }
+            @Override public void install(InputStream apk) throws IOException { if (!"new app".equals(TeraBox.readText(apk))) throw new IOException("wrong file"); }
             @Override public String userAgent() { return "test"; }
             @Override public void verify(String url) { System.err.println("verify " + url); }
             @Override public void login(String h) {

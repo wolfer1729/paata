@@ -1,5 +1,13 @@
 package app.teraplayer;
 
+import java.io.OutputStream;
+import android.os.Build;
+import android.content.pm.PackageManager;
+import android.content.pm.PackageInstaller;
+import android.content.IntentFilter;
+import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.app.PendingIntent;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
@@ -31,6 +39,7 @@ public final class MainActivity extends Activity implements Platform {
     };
     private static final int LOGIN = 1;
     private static final int VERIFY = 2;
+    private static final String INSTALL = "app.teraplayer.INSTALL";
 
     static LocalServer server; // also used by LoginActivity to confirm the session
 
@@ -44,6 +53,9 @@ public final class MainActivity extends Activity implements Platform {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        IntentFilter results = new IntentFilter(INSTALL);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installing, results, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(installing, results, "app.teraplayer.PRIVATE", null);
         web = new PlayerWebView(this);
         web.setBackgroundColor(0xFF121317);
         setContentView(web);
@@ -108,6 +120,7 @@ public final class MainActivity extends Activity implements Platform {
     }
 
     @Override protected void onDestroy() {
+        unregisterReceiver(installing);
         PlaybackService.controls = null;
         stopService(new Intent(this, PlaybackService.class));
         if (server != null && isFinishing()) { server.close(); server = null; }
@@ -180,6 +193,49 @@ public final class MainActivity extends Activity implements Platform {
     @Override public String get(String key, String fallback) { return prefs.getString(key, fallback); }
     @Override public void put(String key, String value) { prefs.edit().putString(key, value).apply(); }
     @Override public String userAgent() { return userAgent; }
+    @Override public String version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new AssertionError(e);
+        }
+    }
+    @Override public String releases() { return "https://github.com/wolfer1729/paata/releases"; }
+    @Override public void install(InputStream apk) throws IOException {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(getPackageName());
+        int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            try (OutputStream out = session.openWrite("Paata.apk", 0, -1)) {
+                byte[] buf = new byte[65536];
+                for (int n; (n = apk.read(buf)) > 0; ) out.write(buf, 0, n);
+                session.fsync(out);
+            } catch (IOException e) {
+                session.abandon();
+                throw new IOException("The update could not be downloaded. Try again later.");
+            }
+            // Android adds the result to this intent, so it has to be changeable.
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            session.commit(PendingIntent.getBroadcast(this, 0, new Intent(INSTALL).setPackage(getPackageName()), flags).getIntentSender());
+        }
+    }
+
+    /** Android's answer to an update: first a question for the user, then the result. */
+    private final BroadcastReceiver installing = new BroadcastReceiver() {
+        @SuppressWarnings("deprecation")
+        @Override public void onReceive(Context c, Intent i) {
+            int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                startActivity((Intent) i.getParcelableExtra(Intent.EXTRA_INTENT));
+            } else if (status != PackageInstaller.STATUS_SUCCESS) {
+                String why = status == PackageInstaller.STATUS_FAILURE_ABORTED ? "The update was cancelled."
+                        : "Android could not install the update. " + i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                web.evaluateJavascript("updateEnded(" + JSONObject.quote(why) + ")", null);
+            }
+        }
+    };
+
     @Override public File covers() {
         File dir = new File(getFilesDir(), "covers");
         dir.mkdirs();

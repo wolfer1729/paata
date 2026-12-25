@@ -24,7 +24,7 @@ const SHARES = {
   lockedCCC: null,
 };
 const SRT = '1\n00:00:00,000 --> 00:00:09,000\nHello subtitle\n';
-const seen = { ranges: 0, segments: 0, expired: 0 };
+const seen = { ranges: 0, segments: 0, expired: 0, release: '1.9.0' };
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -37,6 +37,9 @@ const server = http.createServer((req, res) => {
       return res.end('<script>setTimeout(()=>{document.cookie="ndus=ok; path=/; max-age=999";location="/main"},300)</script>');
     }
     if (url.pathname === '/main') return res.end('home');
+    if (url.pathname === '/releases/latest') { res.writeHead(302, { Location: `/releases/tag/v${seen.release}` }); return res.end(); }
+    if (url.pathname === '/releases/download/v1.11.0/Paata.apk') return res.end('new app');
+    if (url.pathname.startsWith('/releases/')) { res.statusCode = 404; return res.end('Not Found'); }
     const dlink = (p) => `http://${req.headers.host}/dl?p=${encodeURIComponent(p)}&n=${Math.random()}`;
     const signedIn = /ndus=ok/.test(req.headers.cookie || '');
     if (url.pathname === '/share/list') {
@@ -120,7 +123,7 @@ async function run(url) {
       const bad = await js(`[...document.querySelectorAll('body *')].filter((e) => {
         const r = e.getBoundingClientRect();
         if (e.closest('svg') || !r.width || !e.checkVisibility({ visibilityProperty: true })) return false;
-        return r.left < -1 || r.right > innerWidth + 1 || (e.closest('#controls, #tabs, #mini') && r.bottom > innerHeight + 1) || (e.matches('button, nav, #scroll, #sources-view, #controls, #menu') && e.scrollWidth > e.clientWidth + 1);
+        return r.left < -1 || r.right > innerWidth + 1 || (e.closest('#controls, #tabs, #mini') && r.bottom > innerHeight + 1) || (e.matches('button, nav, #scroll, #sources-view, #settings-view, #controls, #menu') && e.scrollWidth > e.clientWidth + 1);
       }).map((e) => (e.id || e.className || e.tagName) + ':' + e.textContent.trim().slice(0, 30))`);
       assert.equal(await js('innerWidth'), w);
       assert.deepEqual(bad, [], `${label} does not fit ${w}px at ${text}% text`);
@@ -139,6 +142,19 @@ async function run(url) {
   await until('explains password and dead links', `/needs a password.*Open on TeraBox.*expired/s.test(document.getElementById('sources').innerText)`);
   await shot('sources');
   await fits('Sources');
+  await js(`document.getElementById('settings-go').click()`);
+  const update = () => js(`document.getElementById('update-go').click()`);
+  const says = (text) => `document.getElementById('update-info').textContent.includes('${text}') && !document.getElementById('update-go').disabled`;
+  await update(); await until('says when there is no update', says('newest version'));
+  seen.release = '1.12.0';
+  await update(); await until('finds an update', says('1.12.0 is available'));
+  await shot('settings'); await fits('Settings');
+  await update(); await until('explains a failed download', says('could not be downloaded'));
+  seen.release = '1.11.0';
+  await js(`latest = null; 0`);
+  await update(); await until('finds another update', says('1.11.0 is available'));
+  await update(); await until('downloads it and hands it to Android', says('Tap Update'));
+  await until('back leaves Settings', `goBack() && view === 'all'`);
   await tab('all');
   await until('shows all media from every link and subfolder', `${names} === 'Film.mp4|one.mp3|two.mp3'`);
 

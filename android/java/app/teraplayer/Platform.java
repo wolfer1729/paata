@@ -17,6 +17,11 @@ interface Platform {
     /** Shows a shared link on TeraBox's page, for a password or a human check. */
     void verify(String url);
     String userAgent();
+    String version();
+    /** Address of the page that lists Paata's releases. */
+    String releases();
+    /** Hands a downloaded app to Android, which checks its signature and asks the user. */
+    void install(InputStream apk) throws IOException;
     /** Folder for album covers. */
     File covers();
     /** A small JPEG of a picture, or null if it is not one. */

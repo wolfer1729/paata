@@ -6,7 +6,7 @@ An Android app that plays the video, music and pictures in TeraBox folder links 
 
 1. On the phone, download `Paata.apk` from the [latest release](https://github.com/wolfer1729/paata/releases/latest) and open it. Android 8 or later.
 2. Allow installs from that source when Android asks.
-3. In **Sources**, paste a TeraBox share link and press **Add link**.
+3. Tap the gear to sign in to TeraBox, then in **Sources** paste a TeraBox share link and press **Add link**.
 
 Signing in is optional, but TeraBox may only play shared files for signed-in visitors. Any TeraBox account works. Being signed in to the TeraBox app does not count, because Android keeps apps' logins separate. Use your TeraBox email or phone number and password: Google usually refuses to log in inside apps. If the page does not open, choose another TeraBox address, because some networks block `terabox.com`.
 
@@ -16,6 +16,7 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 - **Playlists**: tap ⋮ beside a song or video to add it to a playlist or play it next. Inside a playlist, ⋮ also moves or removes it. The ⋮ at the top adds everything shown.
 - **All media** lists everything from all your links, subfolders included. Tap **Music**, **Videos** or **Pictures** to see one kind. **Folders** shows the same links as folders.
 - **Albums** groups songs by the album or movie named inside each MP3, FLAC or M4A file, with its cover. Songs without one are grouped by folder. Each song is read once, which uses a little data.
+- To update, tap the gear at the top, then **Check for updates**. Paata only looks when you tap it.
 - Links are checked for new files when the app starts, or with the refresh button at the top.
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.

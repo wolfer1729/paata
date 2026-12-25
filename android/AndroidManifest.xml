@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- so that no other app can fake an update result on older phones -->
+    <permission android:name="app.teraplayer.PRIVATE" android:protectionLevel="signature" />
+    <uses-permission android:name="app.teraplayer.PRIVATE" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/icon"

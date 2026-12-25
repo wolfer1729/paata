@@ -210,6 +210,7 @@ final class LocalServer {
                     String cookies = platform.cookies(api.host + "/");
                     value = new JSONObject()
                             .put("hosts", new JSONArray(java.util.Arrays.asList(hosts)))
+                            .put("version", platform.version())
                             .put("sources", new JSONArray(platform.get("sources", "[]")))
                             .put("playlists", new JSONArray(platform.get("playlists", "[]")))
                             .put("signedIn", cookies != null && cookies.contains("ndus="));
@@ -219,6 +220,8 @@ final class LocalServer {
                 case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
                 case "tags": value = tags(q.get("path"), Long.parseLong(q.get("size"))); break;
                 case "covers": keepCovers(new JSONArray(q.get("keep"))); break;
+                case "update": value = update(); break;
+                case "install": install(q.get("version")); break;
                 case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
                 case "diagnose": value = api.diagnose(q.get("path"), "video".equals(q.get("kind"))); break;
                 case "check": api.link(q.get("path"), true); break; // why a file will not play
@@ -237,6 +240,51 @@ final class LocalServer {
         } catch (Exception e) {
             String code = e instanceof TeraBox.ApiException ? ((TeraBox.ApiException) e).code : "APP";
             return "{\"error\":{\"code\":" + JSONObject.quote(code) + ",\"message\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}}";
+        }
+    }
+
+    // ---------- app updates ----------
+
+    private HttpURLConnection release(String path, boolean follow) throws IOException {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(platform.releases() + path).openConnection();
+            c.setInstanceFollowRedirects(follow);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.getResponseCode();
+            return c;
+        } catch (IOException e) {
+            throw new IOException("Could not reach GitHub. Check your connection.");
+        }
+    }
+
+    /** GitHub sends "latest" on to the newest release, whose address ends in its version. */
+    private JSONObject update() throws Exception {
+        HttpURLConnection c = release("/latest", false);
+        String to = c.getHeaderField("Location");
+        c.disconnect();
+        Matcher m = Pattern.compile("/tag/v(\\d+(?:\\.\\d+)*)$").matcher(to == null ? "" : to);
+        if (!m.find()) throw new IOException("GitHub did not say which version is newest. Try again later.");
+        return new JSONObject().put("latest", m.group(1)).put("newer", newer(m.group(1), platform.version()));
+    }
+
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int d = (i < x.length ? Integer.parseInt(x[i]) : 0) - (i < y.length ? Integer.parseInt(y[i]) : 0);
+            if (d != 0) return d > 0;
+        }
+        return false;
+    }
+
+    private void install(String version) throws IOException {
+        if (version == null || !version.matches("\\d+(\\.\\d+)*")) throw new IOException("Unknown version.");
+        HttpURLConnection c = release("/download/v" + version + "/Paata.apk", true);
+        try {
+            if (c.getResponseCode() != 200) throw new IOException("The update could not be downloaded. Try again later.");
+            try (InputStream in = c.getInputStream()) { platform.install(in); }
+        } finally {
+            c.disconnect();
         }
     }
 

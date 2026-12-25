@@ -101,13 +101,16 @@ function rememberPosition() {
 function show(name) {
   view = name;
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.view === name);
-  $('media-view').hidden = name === 'sources';
+  $('media-view').hidden = name === 'sources' || name === 'settings';
   $('sources-view').hidden = name !== 'sources';
-  $('more').hidden = name === 'sources';
+  $('settings-view').hidden = name !== 'settings';
+  $('settings-go').hidden = name === 'settings';
+  $('more').hidden = name === 'sources' || name === 'settings';
   $('refresh').hidden = !sources.length || (name !== 'sources' && name !== 'all');
   $('filter').value = '';
   $('scroll').scrollTop = 0;
   if (name === 'sources') { setTitle('Sources'); drawSources(); }
+  else if (name === 'settings') { setTitle('Settings', true); drawSources(); }
   else if (name === 'folders') openFolder([]);
   else if (name === 'playlists') openPlaylist(null);
   else if (name === 'albums') showAlbum('');
@@ -118,6 +121,7 @@ function setTitle(text, inside = false) {
   $('up').hidden = !inside;
 }
 $('up').onclick = () => goBack();
+$('settings-go').onclick = $('signin-hint').onclick = () => show('settings');
 $('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
 $('types').onclick = (e) => { const b = e.target.closest('button'); if (b) { type = b.dataset.type; $('scroll').scrollTop = 0; render(); } };
 $('empty-go').onclick = () => show('sources');
@@ -219,6 +223,7 @@ function drawSources() {
   $('account').textContent = signedInNow ? 'You are signed in.'
     : 'TeraBox often plays files only for people who are signed in. Use your TeraBox email or phone number and password. Google sign-in usually does not work inside apps.';
   $('signed-out').hidden = signedInNow;
+  $('signin-hint').hidden = signedInNow;
   $('own-go').hidden = !signedInNow;
   $('logout').hidden = !signedInNow;
 }
@@ -248,7 +253,7 @@ async function signIn() {
 }
 $('signin-go').onclick = signIn;
 // The app calls these two when TeraBox's page closes.
-function loginEnded(message) { $('signin-error').textContent = message; if (message) show('sources'); }
+function loginEnded(message) { $('signin-error').textContent = message; if (message) show('settings'); }
 function signedIn() {
   signedInNow = true;
   drawSources();
@@ -257,6 +262,26 @@ function signedIn() {
 }
 $('logout').onclick = () => menu('Sign out of TeraBox?', [['Sign out', signOut]]);
 const signOut = async () => { await call('logout'); signedInNow = false; drawSources(); };
+
+// ---------- app update ----------
+let latest = null; // the newer version, once found
+async function updateApp() {
+  const step = (text, label, busy) => { $('update-info').textContent = text; $('update-go').textContent = label; $('update-go').disabled = Boolean(busy); };
+  if (latest) {
+    step('Downloading…', 'Update now', true);
+    const { error } = await call('install', { version: latest });
+    return step(error ? error.message : 'Tap Update when Android asks. If it asks to allow installs from Paata, allow it.', error ? 'Try again' : 'Update now');
+  }
+  step('Checking…', 'Check for updates', true);
+  const { value, error } = await call('update');
+  if (error) return step(error.message, 'Try again');
+  if (!value.newer) return step('You have the newest version.', 'Check again');
+  latest = value.latest;
+  step(`Version ${latest} is available. Your folders and playlists stay.`, 'Update now');
+}
+$('update-go').onclick = updateApp;
+// The app calls this when Android does not install the update.
+function updateEnded(message) { $('update-info').textContent = message; }
 
 // ---------- folders ----------
 async function openFolder(to) {
@@ -882,6 +907,7 @@ window.goBack = () => {
   sources = value.sources;
   playlists = value.playlists;
   signedInNow = value.signedIn;
+  $('version').textContent = `You have Paata ${value.version}.`;
   $('host').replaceChildren(...value.hosts.map((h) => new Option(new URL(h).host, h)));
   show(sources.length ? 'all' : 'sources');
   await tidyTags();
