@@ -247,9 +247,66 @@ async function run(url) {
     await until('signed in, and details read', `signedInNow && Object.keys(tags).length === 2 && !readingTags && !Object.values(progress).some((p) => p.busy)`);
   };
   if (PART === 'main') await mainPart();
-  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await ownFiles(); }
+  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await sliding(); await ownFiles(); }
   if (PART === 'lists') { await begin(['songsAAAA', 'filmsBBBB']); await listsAndSaving(); }
   console.log('All checks passed');
+
+  async function sliding() {
+    win.webContents.debugger.attach();
+    const touch = (type, x, y) => win.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    /** Moves a real finger from one point to another. */
+    const slide = async (x1, y1, x2, y2, hold) => {
+      await touch('touchStart', x1, y1);
+      for (let i = 1; i <= 10; i++) { await touch('touchMove', x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10); await wait(16); }
+      if (hold) await hold();
+      await touch('touchEnd');
+    };
+    const down = (hold) => slide(180, 330, 180, 520, hold);
+    const calm = `!reloading && document.getElementById('pull').hidden && !Object.values(progress).some((p) => p.busy) && !readingTags`;
+    await js(`window.reloads = 0; { const was = toast; toast = (t) => { if (t.startsWith('Reloaded')) reloads++; was(t); }; } 0`);
+    await tab('all');
+    await slide(180, 330, 180, 400); await wait(200);
+    await slide(60, 330, 300, 380); await wait(200);
+    assert.deepEqual(await js(`[reloads, reloading, document.getElementById('pull').hidden]`), [0, false, true], 'short and sideways slides do nothing');
+    win.setContentSize(360, 420); await wait(300);
+    await js(`document.getElementById('scroll').scrollTop = 60`);
+    await slide(180, 200, 180, 390); await wait(200);
+    assert.equal(await js('reloads'), 0, 'scrolling back up does not reload');
+    win.setContentSize(360, 792); await wait(300);
+    console.log('ok   ordinary scrolling does not reload');
+
+    SHARES.songsAAAA['/Album'].push(f('/Album/two.mp3'));
+    await down(async () => { assert.equal(await js(`document.getElementById('pull').className`), 'ready'); await shot('pull'); });
+    await until('sliding down finds new files', `reloads === 1 && library.songsAAAA.length === 3 && ${calm}`);
+    SHARES.songsAAAA['/Album'].pop();
+    await js(`for (const x of sources) progress[x.id] = { busy: true }; readingTags = true; reading = 7; following = true; 0`);
+    await down();
+    await until('clears stuck loading', `reloads === 2 && library.songsAAAA.length === 2 && !reading && !following && ${calm}`);
+
+    await click('one.mp3');
+    await until('music plays', 'video.currentTime > 0.5');
+    await js('window.was = [playId, video.currentTime]; 0');
+    await down();
+    await until('reloads during music', `reloads === 3 && ${calm}`);
+    await until('music goes on without a break', `playId === was[0] && !video.paused && video.currentTime > was[1] + 0.5`);
+    seen.slow = true;
+    await click('two.mp3'); await wait(1000);
+    assert.equal(await js('video.readyState < 3 && !video.paused'), true, 'the song is stuck');
+    seen.slow = false;
+    await down();
+    await until('starts a stuck song again', `reloads === 4 && current.name === 'two.mp3' && video.currentTime > 0.5 && ${calm}`);
+    for (const [name, ready] of [['folders', `${names}.includes('Album')`], ['playlists', `${names}.includes('Favourites')`], ['sources', 'true'], ['albums', `${names} === 'Road Movie'`]]) {
+      await tab(name); await js('reloads = 0');
+      await (name === 'sources' ? slide(180, 480, 180, 700) : down());
+      await until(`reloads and stays in ${name}`, `reloads === 1 && view === '${name}' && ${ready} && ${calm}`);
+    }
+    await js(`window.realFetch = fetch; window.fetch = () => Promise.reject(new Error('gone')); window.Android.restart = () => { window.restarted = true; }; 0`);
+    await down();
+    await until('restarts the app when it no longer answers', 'window.restarted');
+    await js('window.fetch = realFetch; video.pause(); release(); 0');
+    await until('ready for the next checks', calm);
+    win.webContents.debugger.detach();
+  }
 
   async function mainPart() {
     await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
@@ -284,6 +341,7 @@ async function run(url) {
     await tab('albums');
     await until('groups songs by movie, ignoring site names and soundtrack endings', `${names} === 'Road Movie' && document.querySelector('#files .meta').textContent === '2 songs'`);
     await until('shows the album cover', `document.querySelector('#files .thumb img')?.naturalWidth > 0 && !document.querySelector('#files .thumb svg')`);
+    await until('album covers become sharp', `document.querySelectorAll('#files .thumb img').length === 1 && document.querySelector('#files .thumb img').naturalWidth === 600`);
     await shot('albums'); await fits('Albums');
     const by = (name) => js(`document.querySelector('[data-by=${name}]').click()`);
     await by('artist');
@@ -307,6 +365,19 @@ async function run(url) {
     await shot('album'); await fits('Album');
     await until('back returns to the albums', `goBack() && ${names} === 'Road Movie'`);
     await tab('all');
+    await until('rows use the small cover', `[...document.querySelectorAll('#files .thumb img')].filter((i) => i.naturalWidth === 176).length === 2`);
+    assert.deepEqual(await js(`render(); [...document.querySelectorAll('#files .thumb')].map((t) => t.children.length + t.firstChild.tagName).sort()`), ['1IMG', '1IMG', '1svg'], 'redrawn rows have their picture at once');
+    const covers = path.join(WORK, 'covers'), month = new Date(Date.now() - 31 * 864e5);
+    fs.writeFileSync(path.join(covers, 'e'.repeat(40)), 'old'); fs.utimesSync(path.join(covers, 'e'.repeat(40)), month, month);
+    for (const n of fs.readdirSync(covers)) if (n.endsWith('.small')) fs.utimesSync(path.join(covers, n), month, month);
+    await js(`tidyTags()`);
+    assert.ok(!fs.existsSync(path.join(covers, 'e'.repeat(40))), 'covers unused for a month go');
+    await js(`call('covers', { keep: '[]' })`);
+    assert.equal(fs.readdirSync(path.join(WORK, 'covers')).filter((n) => n.endsWith('.small')).length, 1, 'small covers are kept');
+    assert.equal(await js(`(async () => { const box = document.createElement('span'); fillThumb(box, 'f'.repeat(40), 'album', true); document.body.append(box); await new Promise((r) => setTimeout(r, 500)); box.remove(); return box.children.length + box.firstChild.tagName; })()`), '1svg', 'a missing cover leaves the icon');
+    for (const n of fs.readdirSync(covers)) fs.rmSync(path.join(covers, n));
+    await js('thumbs.clear(); reload()');
+    await until('fetches lost covers again', `!reloading && !readingTags && !Object.values(progress).some((p) => p.busy) && [...document.querySelectorAll('#files .thumb img')].filter((i) => i.naturalWidth === 176).length === 2`);
     await click('one.mp3');
     await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
     assert.equal(seen.expired, 1);

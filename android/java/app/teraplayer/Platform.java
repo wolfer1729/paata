@@ -32,6 +32,6 @@ interface Platform {
     void saving(String name, int left, int percent);
     /** Milliseconds to wait before trying a lost connection again; later tries wait longer. */
     long patience();
-    /** A small JPEG of a picture, or null if it is not one. */
-    byte[] shrink(byte[] picture);
+    /** A JPEG of a picture, at most this wide and high, or null if it is not one. */
+    byte[] shrink(byte[] picture, int size);
 }

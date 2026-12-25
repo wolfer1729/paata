@@ -21,7 +21,8 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 - Files rarely say their language, so Paata goes by the letters and words in names and folders. When a song that gives no clue starts playing, Paata asks for its language. To correct one, use **Set language** in the ⋮ menu of a song, album, artist or folder.
 - To update, tap the gear at the top, then **Check for updates**. Paata only looks when you tap it.
 - To add files from the phone, open the folder under **Folders > My TeraBox** and tap **Upload files here**. This opens TeraBox's own page: tap **Upload**, choose files, and stay there until it finishes.
-- Links are checked for new files when the app starts, or with the refresh button at the top.
+- **Something stuck?** Slide the list down from the top and let go. This looks for new files, starts a stuck song or download again, and leaves music that plays well alone. If Paata itself no longer answers, it restarts.
+- Links are also checked for new files when the app starts.
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.
 - When signed in, your own files are under **Folders > My TeraBox**, where TeraBox's converted streams are used too. Open a folder there and press **Show this folder in All media** to add it as a source.

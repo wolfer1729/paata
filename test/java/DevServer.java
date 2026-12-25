@@ -25,6 +25,11 @@ final class DevServer {
     public static void main(String[] args) throws Exception {
         checkCookies();
         if (!LocalServer.newer("1.10.0", "1.9.9") || LocalServer.newer("1.7.0", "1.7.0") || LocalServer.newer("1.7", "1.7.1")) throw new AssertionError("version order");
+        java.net.ServerSocket before = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"));
+        new Thread(() -> { try { Thread.sleep(300); before.close(); } catch (Exception e) { e.printStackTrace(); } }).start();
+        try (java.net.ServerSocket after = LocalServer.bind(before.getLocalPort())) {
+            if (after.getLocalPort() != before.getLocalPort()) throw new AssertionError("did not wait for its port");
+        }
         String host = args[0];
         Map<String, String> store = new ConcurrentHashMap<>();
         String[] cookie = {null};
@@ -39,7 +44,18 @@ final class DevServer {
             @Override public File saved() { File d = new File(args[2], "saved"); d.mkdirs(); return d; }
             @Override public void saving(String name, int left, int percent) { if (left == 0) System.err.println("saving ended"); }
             @Override public long patience() { return 20; }
-            @Override public byte[] shrink(byte[] picture) { return picture; }
+            @Override public byte[] shrink(byte[] picture, int size) {
+                try {
+                    java.awt.image.BufferedImage from = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(picture));
+                    double scale = Math.min(1, (double) size / Math.max(from.getWidth(), from.getHeight()));
+                    int w = (int) (from.getWidth() * scale), h = (int) (from.getHeight() * scale);
+                    java.awt.image.BufferedImage to = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
+                    to.createGraphics().drawImage(from.getScaledInstance(w, h, java.awt.Image.SCALE_AREA_AVERAGING), 0, 0, null);
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    javax.imageio.ImageIO.write(to, "jpg", out);
+                    return out.toByteArray();
+                } catch (IOException e) { return null; }
+            }
             @Override public void upload(String url) { if (!url.equals(host + "/main?category=all&path=%2FShows")) throw new IllegalStateException("wrong page " + url); }
             @Override public String version() { return "1.10.0"; }
             @Override public String releases() { return host + "/releases"; }

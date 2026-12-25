@@ -39,7 +39,7 @@ import org.json.JSONObject;
  * itself only, under a secret path, so other apps cannot use the session.
  */
 final class LocalServer {
-    private static final int PORT = 47863; // fixed, because saved positions belong to the address
+    private static final int PORT = 47863; // fixed, because what the page has stored belongs to the address
     private static final Pattern URI_ATTRIBUTE = Pattern.compile("URI=\"([^\"]+)\"");
     private static final Map<String, String> MIME = new HashMap<>();
     static {
@@ -72,15 +72,21 @@ final class LocalServer {
         api = new TeraBox(platform, platform.get("host", hosts[0]));
         saver = new Saver(platform, () -> api);
         System.setProperty("http.maxConnections", "8"); // kept open per host, one for each song being read
-        InetAddress local = InetAddress.getByName("127.0.0.1");
-        ServerSocket s;
-        try {
-            s = new ServerSocket(PORT, 50, local);
-        } catch (IOException busy) {
-            s = new ServerSocket(0, 50, local);
-        }
-        socket = s;
+        socket = bind(PORT);
         pool.execute(this::accept);
+    }
+
+    /** Waits a little for the port: just after a restart, the server before this one can still hold it. */
+    static ServerSocket bind(int port) throws IOException {
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        for (int tries = 0; tries < 20; tries++) {
+            try {
+                return new ServerSocket(port, 50, local);
+            } catch (IOException busy) {
+                try { Thread.sleep(100); } catch (InterruptedException e) { break; }
+            }
+        }
+        return new ServerSocket(0, 50, local);
     }
 
     String url() { return "http://127.0.0.1:" + socket.getLocalPort() + prefix; }
@@ -175,7 +181,7 @@ final class LocalServer {
                     upstream = box.media(q.get("path"), range);
                     break;
                 case "cover":
-                    cover(q.get("id"), out);
+                    cover(q.get("id"), q.containsKey("small"), out);
                     return;
                 case "hls":
                     send(out, 200, "application/vnd.apple.mpegurl",
@@ -239,7 +245,7 @@ final class LocalServer {
                 case "tags": startTags(new JSONArray(q.get("list")), "1".equals(q.get("covers"))); break;
                 case "details": value = details(api, q.get("path"), Long.parseLong(q.get("size")), true); break;
                 case "tagged": value = tagged(); break;
-                case "covers": keepCovers(new JSONArray(q.get("keep"))); break;
+                case "covers": value = keepCovers(new JSONArray(q.get("keep"))); break;
                 case "update": value = update(); break;
                 case "install": install(q.get("version")); break;
                 case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
@@ -391,32 +397,59 @@ final class LocalServer {
     private JSONObject details(TeraBox box, String path, long size, boolean withCover) throws Exception {
         Tags t = box.tags(path, size, withCover);
         String id = "";
-        byte[] picture = t.cover == null ? null : platform.shrink(t.cover);
+        byte[] picture = t.cover == null ? null : platform.shrink(t.cover, 600);
         if (picture != null) {
             StringBuilder hex = new StringBuilder();
             for (byte b : MessageDigest.getInstance("SHA-1").digest(picture)) hex.append(String.format("%02x", b));
             id = hex.toString();
             File file = new File(platform.covers(), id);
-            if (!file.exists()) {
-                File part = File.createTempFile("new", null, platform.covers());
-                try (OutputStream o = new FileOutputStream(part)) { o.write(picture); }
-                if (!part.renameTo(file)) part.delete();
-            }
+            if (!file.exists()) write(file, picture);
         }
         return new JSONObject().put("title", t.title).put("album", t.album).put("artist", t.artist).put("track", t.track).put("cover", id)
                 .put("language", t.language).put("genre", t.genre).put("pic", t.coverSize);
     }
 
-    private void keepCovers(JSONArray keep) {
-        Set<String> wanted = new HashSet<>();
-        for (int i = 0; i < keep.length(); i++) wanted.add(keep.optString(i));
-        File[] files = platform.covers().listFiles();
-        if (files != null) for (File f : files) if (!wanted.contains(f.getName())) f.delete();
+    /** Writes under another name first, so that nobody reads half a picture. */
+    private static void write(File file, byte[] content) throws IOException {
+        File part = File.createTempFile("new", null, file.getParentFile());
+        try (OutputStream o = new FileOutputStream(part)) { o.write(content); }
+        if (!part.renameTo(file)) part.delete();
     }
 
-    private void cover(String id, OutputStream out) throws IOException {
+    private static final int SMALL = 176; // sharp in a list row on any phone
+    /** The version of a cover for list rows, made when first asked for. */
+    private File small(File cover) throws IOException {
+        File file = new File(cover.getPath() + ".small");
+        if (file.exists()) return file;
+        byte[] whole = new byte[(int) cover.length()];
+        try (DataInputStream in = new DataInputStream(new FileInputStream(cover))) { in.readFully(whole); }
+        byte[] picture = platform.shrink(whole, SMALL);
+        if (picture != null) write(file, picture);
+        return file.exists() ? file : cover;
+    }
+
+    /**
+     * Deletes covers not used for a month, never sooner: the page can start without its
+     * stored list, and would then ask to keep none. Returns those that are missing.
+     */
+    private JSONArray keepCovers(JSONArray keep) {
+        JSONArray missing = new JSONArray();
+        Set<String> wanted = new HashSet<>();
+        for (int i = 0; i < keep.length(); i++) { wanted.add(keep.optString(i)); wanted.add(keep.optString(i) + ".small"); }
+        for (int i = 0; i < keep.length(); i++) if (!new File(platform.covers(), keep.optString(i)).exists()) missing.put(keep.optString(i));
+        long now = System.currentTimeMillis(), day = 24 * 60 * 60 * 1000L;
+        File[] files = platform.covers().listFiles();
+        if (files != null) for (File f : files) {
+            if (wanted.contains(f.getName())) { if (f.lastModified() < now - day) f.setLastModified(now); }
+            else if (f.lastModified() < now - 30 * day) f.delete();
+        }
+        return missing;
+    }
+
+    private void cover(String id, boolean small, OutputStream out) throws IOException {
         File file = id != null && id.matches("[0-9a-f]{40}") ? new File(platform.covers(), id) : null;
         if (file == null || !file.exists()) { send(out, 404, "text/plain", "Not found"); return; }
+        if (small) file = small(file);
         try (InputStream in = new FileInputStream(file)) {
             head(out, 200, "image/jpeg", "Content-Length: " + file.length() + "\r\nCache-Control: max-age=31536000, immutable\r\n"); // named by its content
             copy(in, out);

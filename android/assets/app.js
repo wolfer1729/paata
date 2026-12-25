@@ -6,7 +6,7 @@ const call = async (name, params = {}) => {
   try {
     return await (await fetch(`api/${name}`, { method: 'POST', body: new URLSearchParams(params) })).json();
   } catch {
-    return { error: { code: 'APP', message: 'The player stopped responding. Close the app and open it again.' } };
+    return { error: { code: 'APP', message: 'The player stopped responding. Slide down to reload it.' } };
   }
 };
 
@@ -167,7 +167,7 @@ async function scan(source) {
   while (pending.length) {
     const at = pending.shift();
     const { value, error } = await call('list', { dir: at });
-    if (!sources.includes(source)) return; // removed meanwhile
+    if (!sources.includes(source) || progress[id] !== state) return; // removed or reloaded meanwhile
     if (error) { state.error = error; break; }
     if (at === root(id) && value.length && !isOwn(id)) {
       source.name = value.length === 1 ? value[0].name : `${value[0].name} and ${value.length - 1} more`;
@@ -186,8 +186,12 @@ async function scan(source) {
   drawSources();
   if (view === 'all') render();
 }
-async function refreshAll() { for (const x of [...sources]) await scan(x); readTags(); }
-$('refresh').onclick = () => { toast('Looking for new files…'); refreshAll(); };
+let refreshRun = 0;
+async function refreshAll() {
+  const run = ++refreshRun;
+  for (const x of [...sources]) { await scan(x); if (run !== refreshRun) return; }
+  readTags();
+}
 
 function drawSources() {
   $('no-sources').hidden = sources.length > 0;
@@ -443,19 +447,38 @@ $('groups').onclick = (e) => {
   localStorage.setItem('groupBy', groupBy);
   showAlbum('');
 };
-/** A cover picture on top of an icon, which stays if the picture cannot load. */
-function fillThumb(box, cover, name) {
+const thumbs = new Map(); // cover id -> its small picture, kept in memory so that rows show it at once
+function thumbOf(id) {
+  if (!thumbs.has(id)) {
+    const img = new Image();
+    img.onerror = () => thumbs.delete(id); // tried again next time
+    img.src = `cover?id=${id}&small=1`;
+    thumbs.set(id, img);
+  }
+  return thumbs.get(id);
+}
+/** A cover over an icon, which stays if there is none. Large places show the small version until the full one is there. */
+function fillThumb(box, cover, name, large = false) {
+  const shows = `${name} ${cover || ''}`;
+  if (box.dataset.shows === shows) return; // drawing it again would only flicker
+  box.dataset.shows = shows;
   box.replaceChildren(icon(name));
   if (!cover) return;
-  const img = new Image();
-  img.alt = '';
-  img.loading = 'lazy';
-  img.onload = () => box.firstChild.remove();
-  img.onerror = () => img.remove();
-  img.src = cover;
-  box.append(img);
+  const add = (src, lazy) => {
+    const img = new Image(), under = [...box.children];
+    img.alt = '';
+    img.decoding = lazy ? 'async' : 'sync';
+    if (lazy) img.loading = 'lazy';
+    const done = () => { for (const e of under) e.remove(); };
+    img.onload = done;
+    img.onerror = () => { img.remove(); delete box.dataset.shows; };
+    img.src = src;
+    box.append(img);
+    if (img.complete && img.naturalWidth) done();
+  };
+  add(thumbOf(cover).src, false);
+  if (large) add(`cover?id=${cover}`, true);
 }
-const coverUrl = (id) => id && `cover?id=${id}`;
 function showAlbum(key) {
   openAlbum = key;
   $('filter').value = '';
@@ -482,12 +505,16 @@ function keepTag(t) {
   };
   if (current?.path === t.path) { showCurrent(); report(); }
 }
+let tagRun = 0; // a reload starts a new one, and the old one then stops
 async function readAll(list, covers) {
+  const run = tagRun;
   reading = list.length;
   let { error } = await call('tags', { list: JSON.stringify(list), covers: covers ? 1 : 0 });
   while (!error && reading) {
     await new Promise((r) => setTimeout(r, 400));
+    if (run !== tagRun) return;
     const reply = await call('tagged');
+    if (run !== tagRun) return;
     error = reply.error;
     if (error) break;
     reading = reply.value.left;
@@ -502,23 +529,31 @@ let readingTags = false, readingCovers = false;
 async function readTags() {
   if (readingTags) return;
   readingTags = true;
+  const run = tagRun;
   const need = (f) => ({ path: f.path, size: f.size });
   const songs = allAudio().filter((f) => tags[f.path]?.size !== f.size || tags[f.path].v !== 2).map(need);
   if (songs.length) await readAll(songs, false);
-  const covers = [...groups('album').values()].filter((g) => !g.cover)
+  if (run !== tagRun) return;
+  const place = (g) => (shown.findIndex((f) => f.album?.key === g.key || g.files.includes(f)) + 1) || Infinity; // what is on screen comes first
+  const covers = [...groups('album').values()].filter((g) => !g.cover).map((g) => [place(g), g]).sort((a, b) => (a[0] === b[0] ? 0 : a[0] - b[0])).map(([, g]) => g)
     .map((g) => g.files.filter((f) => tags[f.path]?.pic > 0).sort((a, b) => tags[a.path].pic - tags[b.path].pic)[0]).filter(Boolean).map(need);
   readingCovers = true;
   if (covers.length) await readAll(covers, true);
+  if (run !== tagRun) return;
   readingTags = readingCovers = false;
   if (!songs.length && !covers.length) return;
   const known = Object.values(tags);
   console.log(`Paata song details: ${known.length} read, ${known.filter((t) => t.album).length} with album, ${known.filter((t) => t.cover).length} with cover`);
 }
-/** Forgets songs and covers that are no longer used anywhere. */
-function tidyTags() {
+/** Forgets songs and covers that are no longer used anywhere, and notices lost covers, so that they are read again. */
+async function tidyTags() {
   const used = new Set([...Object.values(library).flat(), ...[...playlists, ...BUILT_IN].flatMap((p) => p.files)].map((f) => f.path));
   for (const path of Object.keys(tags)) if (!used.has(path)) delete tags[path];
-  return call('covers', { keep: JSON.stringify([...new Set(Object.values(tags).map((t) => t.cover).filter(Boolean))]) });
+  const { value } = await call('covers', { keep: JSON.stringify([...new Set(Object.values(tags).map((t) => t.cover).filter(Boolean))]) });
+  if (!value?.length) return;
+  const missing = new Set(value);
+  for (const t of Object.values(tags)) if (missing.has(t.cover)) t.cover = '';
+  tagsChanged(true);
 }
 
 // ---------- menu ----------
@@ -636,7 +671,8 @@ async function save(files) {
   saving.error = '';
   const { error } = await call('save', { list: JSON.stringify(fresh) });
   if (error) { for (const f of fresh) waiting.delete(f.path); toast(error.message); }
-  else if (fresh.length) toast(`Saving ${count(fresh.length, 'file')} on this phone`);
+  else for (const f of fresh) if (!isSaved(f)) waiting.set(f.path, f); // a reply on its way may have cleared them
+  if (!error && fresh.length) toast(`Saving ${count(fresh.length, 'file')} on this phone`);
   drawSaving();
   followSaving();
 }
@@ -647,12 +683,13 @@ async function unsave(files) {
   const { error } = await call('unsave', { paths: JSON.stringify(files.map((f) => f.path)) });
   if (error) toast(error.message);
 }
-let following = false, followMore = false;
+let following = false, followMore = false, followRun = 0;
 async function followSaving() {
   followMore = true;
   if (following) return;
   following = true;
-  while (followMore) {
+  const run = ++followRun;
+  while (followMore && run === followRun) {
     followMore = false;
     const { value } = await call('saving');
     if (!value) break;
@@ -660,6 +697,7 @@ async function followSaving() {
     // The user can take a file off the phone just before this reply.
     for (const f of done) if (waiting.delete(f.path)) saved.set(f.path, f);
     for (const path of gone) waiting.delete(path);
+    if (!left) waiting.clear();
     if (gone.length) toast(`${count(gone.length, 'file')} no longer on TeraBox`);
     if (error && !saving.error) toast(`Saving stopped. ${error}`);
     else if (done.length && !left) toast('Saved on this phone');
@@ -669,7 +707,11 @@ async function followSaving() {
     followMore = true;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  following = false;
+  if (run === followRun) following = false;
+}
+function useSaved(value) {
+  saved = new Map(value.saved.map((f) => [f.path, f]));
+  waiting = new Map(value.waiting.map((f) => [f.path, f]));
 }
 const savingText = () => (!waiting.size ? '' : saving.error ? `${count(waiting.size, 'file')} not saved yet. ${saving.error}` : `Saving ${count(waiting.size, 'file')} · ${saving.percent}%`);
 function drawSaving() {
@@ -773,7 +815,7 @@ function render() {
     setTitle(album ? album.name : 'Music', Boolean(album));
     for (const b of $('groups').children) b.setAttribute('aria-pressed', b.dataset.by === groupBy);
     if (album) {
-      fillThumb($('album-cover'), coverUrl(album.cover), 'album');
+      fillThumb($('album-cover'), album.cover, 'album', true);
       $('album-info').textContent = groupBy === 'album' ? [...album.artists].slice(0, 3).join(', ') : '';
     }
   }
@@ -837,7 +879,7 @@ function row(f) {
   const thumb = document.createElement('span');
   thumb.className = f.isDir && !f.album ? 'thumb folder' : 'thumb';
   const cover = f.album ? f.album.cover : coverOf(f);
-  if (cover || !f.thumb) fillThumb(thumb, coverUrl(cover), f.kind); else thumb.append(icon(f.kind));
+  if (cover || !f.thumb) fillThumb(thumb, cover, f.kind, Boolean(f.album)); else thumb.append(icon(f.kind));
   if (f.thumb && !f.isDir && !cover) {
     const img = new Image();
     img.loading = 'lazy';
@@ -928,11 +970,11 @@ function release() {
 }
 /** Name, album and cover of the current file, in both players. */
 function showCurrent() {
-  const f = current, cover = coverUrl(coverOf(f));
+  const f = current, cover = coverOf(f);
   $('from').textContent = tags[f.path]?.album || sources.find((x) => x.id === f.source)?.name || '';
   $('mini-name').textContent = $('now').textContent = titleOf(f);
   fillThumb($('mini-thumb'), cover, f.kind);
-  fillThumb($('placeholder'), cover, 'audio');
+  fillThumb($('placeholder'), cover, 'audio', true);
   showHeart();
   document.title = `${titleOf(f)} – Paata`;
   syncMini();
@@ -1183,17 +1225,18 @@ window.goBack = () => {
 };
 
 // ---------- start ----------
-(async () => {
+let started = false; // everything the user has added is loaded
+async function begin() {
   video.volume = Number(localStorage.getItem('volume') ?? 1);
   $('quality').value = localStorage.getItem('quality') || 'auto';
   showChoices();
   const { value, error } = await call('state');
   if (error) { show('all'); $('status').textContent = error.message; return; }
+  started = true;
   sources = value.sources;
   playlists = value.playlists;
   ({ favourites, recent } = value);
-  saved = new Map(value.saved.map((f) => [f.path, f]));
-  waiting = new Map(value.waiting.map((f) => [f.path, f]));
+  useSaved(value);
   signedInNow = value.signedIn;
   $('version').textContent = `You have Paata ${value.version}.`;
   $('host').replaceChildren(...value.hosts.map((h) => new Option(new URL(h).host, h)));
@@ -1201,4 +1244,72 @@ window.goBack = () => {
   if (waiting.size) save([]);
   await tidyTags();
   refreshAll();
-})();
+}
+begin();
+
+// ---------- slide down to reload ----------
+let reloading = false;
+/** Drops whatever is stuck and starts it again. Music that plays well goes on. */
+async function reload() {
+  if (reloading) return;
+  reloading = true;
+  drawPull(PULL, true);
+  const shownFor = new Promise((r) => setTimeout(r, 600));
+  const { value, error } = await Promise.race([call('state'), new Promise((r) => setTimeout(r, 8000, { error: true }))]);
+  if (error) {
+    if (window.Android?.restart) Android.restart(); else location.reload();
+  } else if (!started) {
+    await begin();
+  } else {
+    signedInNow = value.signedIn;
+    useSaved(value);
+    followRun++; tagRun++;
+    following = readingTags = readingCovers = false;
+    reading = 0;
+    for (const id of Object.keys(progress)) delete progress[id];
+    if (waiting.size) save([]);
+    const stuck = current && (!$('message').hidden || (current.kind !== 'image' && !video.paused && video.readyState < 3));
+    if (stuck) play(current);
+    await tidyTags();
+    refreshAll();
+    if (view === 'folders') openFolder(trail);
+    else if (view === 'playlists') { fillPlaylist(); render(); }
+    else if (view === 'sources' || view === 'settings') drawSources();
+    else render();
+    toast(sources.length ? 'Reloaded. Looking for new files…' : 'Reloaded');
+  }
+  await shownFor;
+  reloading = false;
+  drawPull(0);
+}
+$('refresh').onclick = reload;
+
+const PULL = 64; // how far the sign must come down; the finger moves twice as far
+let pull = null; // { x, y, by, on } while a finger may be sliding down
+function drawPull(by, spin = false) {
+  $('pull').hidden = !by;
+  $('pull').classList.toggle('ready', by >= PULL);
+  $('pull').classList.toggle('spin', spin);
+  $('pull').style.transform = `translateY(${by}px) rotate(${spin ? 0 : by * 3}deg)`;
+}
+const endPull = () => { if (pull?.on && !reloading) drawPull(0); pull = null; };
+$('shell').addEventListener('touchstart', (e) => {
+  endPull();
+  const list = $({ sources: 'sources-view', settings: 'settings-view' }[view] || 'scroll');
+  if (e.touches.length > 1 || reloading || list.scrollTop > 0 || e.target.closest('input, textarea, select, #mini, #tabs')) return;
+  pull = { x: e.touches[0].clientX, y: e.touches[0].clientY, by: 0, on: false };
+}, { passive: true });
+$('shell').addEventListener('touchmove', (e) => {
+  if (!pull) return;
+  const x = e.touches[0].clientX - pull.x, y = e.touches[0].clientY - pull.y;
+  if (!pull.on && (!e.cancelable || y <= Math.abs(x))) { if (y || x) pull = null; return; } // scrolling, or sideways
+  pull.on = true;
+  e.preventDefault(); // otherwise the page takes over the gesture
+  pull.by = Math.max(0, Math.min(PULL * 1.3, y / 2));
+  drawPull(pull.by);
+}, { passive: false });
+$('shell').addEventListener('touchend', () => {
+  const go = pull?.on && pull.by >= PULL;
+  if (go) { pull = null; reload(); } else endPull();
+});
+$('shell').addEventListener('touchcancel', endPull);

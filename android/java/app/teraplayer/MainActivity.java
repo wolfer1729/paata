@@ -92,6 +92,8 @@ public final class MainActivity extends Activity implements Platform {
             }
             /** The page itself cannot tell, because it is kept "visible" to go on playing. */
             @JavascriptInterface public boolean inFront() { return inFront; }
+            /** Starts the screen and its server afresh, when the server no longer answers. */
+            @JavascriptInterface public void restart() { runOnUiThread(MainActivity.this::recreate); }
             @JavascriptInterface public void stopped() {
                 runOnUiThread(() -> stopService(new Intent(MainActivity.this, PlaybackService.class)));
             }
@@ -272,16 +274,16 @@ public final class MainActivity extends Activity implements Platform {
         runOnUiThread(() -> SaveService.show(getApplicationContext(), name, left, percent));
     }
     @Override public long patience() { return 2000; }
-    @Override public byte[] shrink(byte[] picture) {
+    @Override public byte[] shrink(byte[] picture, int size) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(picture, 0, picture.length, o);
         o.inJustDecodeBounds = false;
         o.inSampleSize = 1;
-        while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize >= 1200) o.inSampleSize *= 2;
+        while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize >= 2 * size) o.inSampleSize *= 2;
         Bitmap b = BitmapFactory.decodeByteArray(picture, 0, picture.length, o);
         if (b == null) return null;
-        float scale = Math.min(1, 600f / Math.max(b.getWidth(), b.getHeight()));
+        float scale = Math.min(1, (float) size / Math.max(b.getWidth(), b.getHeight()));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * scale)), Math.max(1, Math.round(b.getHeight() * scale)), true)
                 .compress(Bitmap.CompressFormat.JPEG, 85, out);
