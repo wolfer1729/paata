@@ -1,0 +1,20 @@
+/* Fits TeraBox's own upload page, made for wide screens, onto a phone. If TeraBox renames things, it just looks as before. */
+html, body, .page, .main-page, .main-page > .box, .component-header-index, .component-header-index-fixed { width: 100vw !important; min-width: 0 !important; overflow-x: hidden !important; }
+.side-control-bar, .header-main-box .logo, .membership-entry-new, .credits-entry, .lang-box, .user-card-box, .nd-main-list > :not(.wp-s-core-pan):not(.dialog-modal), .wp-s-agile-tool-bar__h-more-group, .wp-s-core-pan__header-tool-bar--customize, .wp-s-agile-tool-bar__h-action:has(.nd-import-cloud-button), .wp-s-pan-file-main__nav-right { display: none !important; }
+.view-container-box { position: fixed !important; inset: 56px 0 0 !important; width: 100vw !important; height: auto !important; margin: 0 !important; padding: 0 !important; }
+.nd-main-list, .wp-s-core-pan, .wp-s-core-pan__contain { display: block !important; position: relative !important; left: 0 !important; width: 100vw !important; min-width: 0 !important; max-width: none !important; }
+
+/* Upload and New Folder, one below the other */
+.wp-s-core-pan__header { height: auto !important; margin-bottom: 8px !important; }
+.wp-s-core-pan__header-tool-bar, .wp-s-core-pan__header-tool-bar--action, .wp-s-agile-tool-bar, .wp-s-agile-tool-bar__header { display: block !important; position: static !important; width: auto !important; margin: 0 !important; padding: 0 !important; }
+.wp-s-agile-tool-bar__h-group { display: block !important; position: relative !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+.wp-s-agile-tool-bar__h-group + .wp-s-agile-tool-bar__h-group { margin-top: 8px !important; }
+.wp-s-agile-tool-bar__h-group > *, .wp-s-agile-tool-bar__h-action, .nd-upload-button, .h5-uploader-form, .h5-uploader-form input { width: 100% !important; max-width: none !important; margin: 0 !important; }
+.nd-file-list-toolbar-action-item, .wp-s-agile-tool-bar__h-action-button { width: 100% !important; height: 44px !important; margin: 0 !important; }
+
+/* Progress */
+.nd-uploader-list { left: 12px !important; right: auto !important; width: auto !important; }
+.nd-uploader-list > a.icon { display: flex !important; align-items: center; gap: 8px; width: auto !important; color: #222 !important; }
+.nd-uploader-list > a.icon::after { content: "Upload progress"; font-size: 14px; white-space: nowrap; }
+.nd-upload-dialog { position: fixed !important; inset: 60px 8px auto !important; width: auto !important; max-width: none !important; }
+.nd-upload-dialog .right { width: 100% !important; min-width: 0 !important; }

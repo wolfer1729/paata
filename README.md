@@ -17,6 +17,7 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 - **All media** lists everything from all your links, subfolders included. Tap **Music**, **Videos** or **Pictures** to see one kind. **Folders** shows the same links as folders.
 - **Albums** groups songs by the album or movie named inside each MP3, FLAC or M4A file, with its cover. Songs without one are grouped by folder. Each song is read once, which uses a little data.
 - To update, tap the gear at the top, then **Check for updates**. Paata only looks when you tap it.
+- To add files from the phone, open the folder under **Folders > My TeraBox** and tap **Upload files here**. This opens TeraBox's own page: tap **Upload**, choose files, and stay there until it finishes.
 - Links are checked for new files when the app starts, or with the refresh button at the top.
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.

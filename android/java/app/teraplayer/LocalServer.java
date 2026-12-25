@@ -229,6 +229,7 @@ final class LocalServer {
                     if (!q.get("id").matches("[A-Za-z0-9_-]+")) throw new IOException("Unknown link.");
                     platform.verify(api.host + "/sharing/link?surl=" + q.get("id"));
                     break;
+                case "upload": platform.upload(api.host + "/main?category=all&path=" + TeraBox.enc(q.get("dir"))); break;
                 case "logout": platform.clearCookies(); api = new TeraBox(platform, api.host); break;
                 case "login":
                     if (!java.util.Arrays.asList(hosts).contains(q.get("host"))) throw new IOException("Unknown TeraBox address.");

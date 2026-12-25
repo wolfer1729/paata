@@ -245,6 +245,21 @@ $('add-folder').onclick = () => {
   scan(x).then(readTags);
 };
 
+// ---------- upload, on TeraBox's own page: it refuses uploads from anything else ----------
+let uploadTo = '';
+$('upload').onclick = async () => {
+  uploadTo = trail.at(-1).path;
+  const { error } = await call('upload', { dir: uploadTo });
+  if (error) toast(error.message);
+};
+/** The app calls this when that page closes. */
+async function uploadEnded() {
+  if (view === 'folders' && trail.length) openFolder(trail);
+  const inside = (a, b) => a === b || a.startsWith(b === '/' ? b : `${b}/`);
+  for (const x of sources.filter((o) => isOwn(o.id) && (inside(uploadTo, o.id) || inside(o.id, uploadTo)))) await scan(x);
+  readTags();
+}
+
 // ---------- optional sign-in ----------
 async function signIn() {
   $('signin-error').textContent = '';
@@ -553,6 +568,7 @@ function render() {
   $('play-row').hidden = !shown.some(isPlayable);
   $('tools').hidden = !files.length;
   const open = view === 'folders' && trail.at(-1)?.path;
+  $('upload').hidden = !open || !isOwn(open);
   $('add-folder').hidden = !open || !isOwn(open) || sources.some((x) => x.id === open);
   $('sort-go').hidden = view === 'playlists' || Boolean(album); // these keep the order you give them
   $('new-list').hidden = view !== 'playlists' || Boolean(openList);

@@ -37,6 +37,7 @@ final class DevServer {
             @Override public void put(String key, String value) { store.put(key, value); }
             @Override public File covers() { File d = new File("build/test-covers"); d.mkdirs(); return d; }
             @Override public byte[] shrink(byte[] picture) { return picture; }
+            @Override public void upload(String url) { if (!url.equals(host + "/main?category=all&path=%2FShows")) throw new IllegalStateException("wrong page " + url); }
             @Override public String version() { return "1.10.0"; }
             @Override public String releases() { return host + "/releases"; }
             @Override public void install(InputStream apk) throws IOException { if (!"new app".equals(TeraBox.readText(apk))) throw new IOException("wrong file"); }

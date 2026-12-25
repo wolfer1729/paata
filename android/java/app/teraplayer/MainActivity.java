@@ -39,10 +39,14 @@ public final class MainActivity extends Activity implements Platform {
     };
     private static final int LOGIN = 1;
     private static final int VERIFY = 2;
+    private static final int UPLOAD = 3;
     private static final String INSTALL = "app.teraplayer.INSTALL";
 
     static LocalServer server; // also used by LoginActivity to confirm the session
 
+    // A new screen can open before the old one is gone, which must then leave these alone.
+    private LocalServer mine;
+    private PlaybackService.Controls controls;
     private PlayerWebView web;
     private String userAgent;
     private SharedPreferences prefs;
@@ -89,7 +93,8 @@ public final class MainActivity extends Activity implements Platform {
                 runOnUiThread(() -> stopService(new Intent(MainActivity.this, PlaybackService.class)));
             }
         }, "Android");
-        PlaybackService.controls = js -> web.evaluateJavascript(js + ";0", null);
+        controls = js -> web.evaluateJavascript(js + ";0", null);
+        PlaybackService.controls = controls;
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
         });
@@ -99,7 +104,7 @@ public final class MainActivity extends Activity implements Platform {
         });
         try {
             if (server != null) server.close();
-            server = new LocalServer(this, HOSTS);
+            server = mine = new LocalServer(this, HOSTS);
             web.loadUrl(server.url());
         } catch (IOException e) {
             web.loadData("The player could not start. Close it and try again.", "text/plain", "utf-8");
@@ -121,9 +126,11 @@ public final class MainActivity extends Activity implements Platform {
 
     @Override protected void onDestroy() {
         unregisterReceiver(installing);
-        PlaybackService.controls = null;
-        stopService(new Intent(this, PlaybackService.class));
-        if (server != null && isFinishing()) { server.close(); server = null; }
+        if (PlaybackService.controls == controls) {
+            PlaybackService.controls = null;
+            stopService(new Intent(this, PlaybackService.class));
+        }
+        if (server == mine && mine != null && isFinishing()) { server.close(); server = null; }
         web.destroy();
         super.onDestroy();
     }
@@ -143,6 +150,7 @@ public final class MainActivity extends Activity implements Platform {
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (request == UPLOAD) { web.evaluateJavascript("uploadEnded()", null); return; }
         if (request == VERIFY) { web.evaluateJavascript("refreshAll()", null); return; }
         if (request != LOGIN) return;
         if (result == RESULT_OK) web.evaluateJavascript("signedIn()", null);
@@ -259,6 +267,10 @@ public final class MainActivity extends Activity implements Platform {
     @Override public void verify(String url) {
         runOnUiThread(() -> startActivityForResult(
                 new Intent(this, LoginActivity.class).putExtra("url", url), VERIFY));
+    }
+    @Override public void upload(String url) {
+        runOnUiThread(() -> startActivityForResult(
+                new Intent(this, LoginActivity.class).putExtra("url", url).putExtra("upload", true), UPLOAD));
     }
     @Override public void login(String host) {
         runOnUiThread(() -> startActivityForResult(

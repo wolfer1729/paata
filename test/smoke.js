@@ -222,8 +222,23 @@ async function run(url) {
   }
   console.log('ok   reads details and covers from MP3, FLAC and M4A');
   await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
+  await until('offers upload in an own folder', `!document.getElementById('upload').hidden`);
+  await shot('upload'); await fits('Own folder');
+  assert.deepEqual(await js(`call('upload', { dir: '/Shows' })`), { value: true });
+  TREE['/Shows'].push(f('/Shows/new.mp3'));
+  await js(`uploadTo = '/Shows'; uploadEnded()`);
+  await until('shows new files after an upload', `${names}.includes('new.mp3')`);
+  TREE['/Shows'].pop();
+  await js(`openFolder(trail)`);
+  await until('folder is up to date', `${names}.includes('song.mp3') && !${names}.includes('new.mp3')`);
   await js(`document.getElementById('add-folder').click()`);
   await until('shows an own folder in All media', `view === 'all' && sources.at(-1).name === 'Shows' && ${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|Film.mp4|one.mp3|pic.png|song.mp3|two.mp3'`);
+  TREE['/Shows'].push(f('/Shows/new.mp3'));
+  await js(`uploadEnded()`);
+  await until('adds uploaded files to All media', `${names}.includes('new.mp3')`);
+  TREE['/Shows'].pop();
+  await js(`uploadEnded()`);
+  await until('All media is up to date', `!${names}.includes('new.mp3') && !Object.values(progress).some((p) => p.busy)`);
   await click('song.mp3');
   await until('plays an own file from All media', `current.source === '/Shows' && video.currentTime > 0.3`);
   await tab('sources'); await shot('own-source');

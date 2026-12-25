@@ -16,6 +16,8 @@ interface Platform {
     void login(String host);
     /** Shows a shared link on TeraBox's page, for a password or a human check. */
     void verify(String url);
+    /** Shows a folder of the user's TeraBox on TeraBox's own page, for adding files to it. */
+    void upload(String url);
     String userAgent();
     String version();
     /** Address of the page that lists Paata's releases. */
