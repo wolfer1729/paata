@@ -26,6 +26,12 @@ interface Platform {
     void install(InputStream apk) throws IOException;
     /** Folder for album covers. */
     File covers();
+    /** Folder for songs and videos kept on the phone. */
+    File saved();
+    /** Tells how saving goes, so that Android keeps the app awake for it; left is 0 when it ends. */
+    void saving(String name, int left, int percent);
+    /** Milliseconds to wait before trying a lost connection again; later tries wait longer. */
+    long patience();
     /** A small JPEG of a picture, or null if it is not one. */
     byte[] shrink(byte[] picture);
 }

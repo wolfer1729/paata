@@ -35,7 +35,10 @@ final class DevServer {
             @Override public InputStream asset(String name) throws IOException { return new FileInputStream(new File(args[1], name)); }
             @Override public String get(String key, String fallback) { return store.getOrDefault(key, fallback); }
             @Override public void put(String key, String value) { store.put(key, value); }
-            @Override public File covers() { File d = new File("build/test-covers"); d.mkdirs(); return d; }
+            @Override public File covers() { File d = new File(args[2], "covers"); d.mkdirs(); return d; }
+            @Override public File saved() { File d = new File(args[2], "saved"); d.mkdirs(); return d; }
+            @Override public void saving(String name, int left, int percent) { if (left == 0) System.err.println("saving ended"); }
+            @Override public long patience() { return 20; }
             @Override public byte[] shrink(byte[] picture) { return picture; }
             @Override public void upload(String url) { if (!url.equals(host + "/main?category=all&path=%2FShows")) throw new IllegalStateException("wrong page " + url); }
             @Override public String version() { return "1.10.0"; }

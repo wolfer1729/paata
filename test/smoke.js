@@ -9,6 +9,8 @@ const { spawn, execFileSync } = require('node:child_process');
 const assert = require('node:assert/strict');
 const { app, BrowserWindow } = require('electron');
 
+const PART = process.env.TEST_PART; // the parts do not depend on each other, so they run side by side
+const WORK = path.join(__dirname, '..', 'build', `test-${PART}`);
 const MEDIA = process.env.TEST_MEDIA || path.join(__dirname, 'media');
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'tbx-test-')));
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -24,10 +26,11 @@ const SHARES = {
   lockedCCC: null,
 };
 const SRT = '1\n00:00:00,000 --> 00:00:09,000\nHello subtitle\n';
-const seen = { ranges: 0, segments: 0, expired: 0, release: '1.9.0' };
+const seen = { ranges: 0, segments: 0, expired: 0, down: false, cut: 0, slow: false, starts: [], release: '1.9.0' };
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (seen.down && !url.pathname.startsWith('/releases')) return req.socket.destroy(); // no internet
   let body = '';
   req.on('data', (d) => { body += d; }).on('end', () => {
     const form = new URLSearchParams(body);
@@ -80,10 +83,17 @@ const server = http.createServer((req, res) => {
       const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
       if (!m) { res.setHeader('Content-Length', data.length); return res.end(data); }
       seen.ranges++;
+      if (!m[2]) seen.starts.push(`${path.basename(p)}@${m[1]}`);
       const end = Math.min(m[2] ? Number(m[2]) : Infinity, data.length - 1);
       seen.bytes += end - m[1] + 1;
       res.writeHead(206, { 'Content-Range': `bytes ${m[1]}-${end}/${data.length}`, 'Content-Length': end - m[1] + 1 });
-      return res.end(data.subarray(Number(m[1]), end + 1));
+      const part = data.subarray(Number(m[1]), end + 1);
+      if (seen.cut && !m[2]) { // the connection is lost halfway
+        seen.cut--;
+        return res.write(part.subarray(0, part.length >> 1), () => setTimeout(() => req.socket.destroy(), 50));
+      }
+      if (seen.slow && !m[2]) { res.write(part.subarray(0, 1000)); return; } // never finishes
+      return res.end(part);
     }
     res.statusCode = 404; res.end();
   });
@@ -135,241 +145,369 @@ async function run(url) {
   };
 
   const quiet = async () => { await until('page loaded', `document.readyState === 'complete' && typeof askLanguage === 'function'`); await js(`window.Android = { inFront: () => false, keepScreenOn() {}, nowPlaying() {}, stopped() {} }; 0`); };
+  async function listsAndSaving() {
+    // Favourites and recently played
+    const back = () => js('goBack()');
+    await tab('all');
+    await more('Film.mp4'); await pick('Add to Favourites');
+    await until('marks a favourite', `document.querySelectorAll('#files .mark .heart').length === 1`);
+    await click('one.mp3');
+    await js(`recent = []; document.getElementById('heart').click()`);
+    await until('heart in the player adds the song', `document.getElementById('heart').getAttribute('aria-pressed') === 'true' && favourites.map((f) => f.name).join() === 'one.mp3,Film.mp4'`);
+    await until('playing', `video.currentTime > 0.5`);
+    assert.notEqual(await js('recent[0]?.path'), await js('current.path'), 'not played for long yet');
+    await until('lists it as recently played after five seconds', `recent[0].path === current.path`);
+    await click('two.mp3');
+    await until('newest comes first', `recent[0].name === 'two.mp3' && recent[1].name === 'one.mp3' && new Set(recent.map((f) => f.path)).size === recent.length`, 20000);
+    await tab('playlists'); await shot('lists'); await fits('Lists');
+    await click('Recently played'); await until('shows recently played in order', `${names}.startsWith('two.mp3|one.mp3')`);
+    await js(`document.getElementById('more').click()`);
+    assert.equal(await js(`/Rename|Delete/.test(document.getElementById('menu-items').innerText)`), false, 'own lists cannot be deleted');
+    await js(`document.getElementById('menu').close()`);
+    await back(); await click('Favourites');
+    await until('shows favourites', `${names} === 'one.mp3|Film.mp4'`);
+    await more('Film.mp4'); await pick('Remove from Favourites');
+    await until('removes a favourite', `${names} === 'one.mp3'`);
+
+    // Saving on the phone
+    const folder = path.join(WORK, 'saved');
+    const idle = `!waiting.size && !following`;
+    assert.deepEqual(fs.readdirSync(folder), []);
+    await js('video.pause(); release(); 0');
+    await tab('all');
+    Object.assign(seen, { cut: 2, starts: [] });
+    await more('one.mp3'); await pick('Save on this phone');
+    await until('saves a song', `saved.size === 1 && ${idle}`);
+    assert.match(seen.starts.join(), /^one\.mp3@0,one\.mp3@[1-9]\d+,one\.mp3@[1-9]\d+$/, 'goes on where the connection was lost');
+    assert.equal(fs.readdirSync(folder).length, 1);
+    assert.ok(fs.readFileSync(path.join(folder, fs.readdirSync(folder)[0])).equals(fs.readFileSync(path.join(MEDIA, 'one.mp3'))), 'the copy is identical');
+    console.log('ok   continues a broken download, and the copy is identical');
+    await until('marks a saved song', `document.querySelectorAll('#files .mark svg:not(.heart)').length === 1`);
+    await shot('marks'); await fits('Marked rows');
+
+    await tab('playlists'); await click('Saved files');
+    await until('lists saved files with their size', `${names} === 'one.mp3' && document.getElementById('status').textContent.startsWith('1 file · ')`);
+    seen.down = true;
+    await click('one.mp3');
+    await until('plays a saved song without internet', `current.name === 'one.mp3' && video.currentTime > 0.5`);
+    await js('video.currentTime = 40'); await until('seeks in it', 'video.currentTime > 40.3 && !video.seeking');
+    const mine = await js(`location.href + mediaUrl(saved.keys().next().value)`), whole = fs.readFileSync(path.join(MEDIA, 'one.mp3'));
+    for (const [range, status, expected] of [['bytes=10-19', 206, whole.subarray(10, 20)], ['bytes=100-', 206, whole.subarray(100)], [`bytes=0-${whole.length * 2}`, 206, whole], [`bytes=${whole.length}-`, 416, Buffer.alloc(0)], ['', 200, whole]]) {
+      const res = await fetch(mine, range ? { headers: { Range: range } } : {});
+      assert.equal(res.status, status, range);
+      assert.ok(Buffer.from(await res.arrayBuffer()).equals(expected), range);
+    }
+    await js(`{ const by = (n) => Object.values(library).flat().find((f) => f.name === n); queue = [by('two.mp3'), by('Film.mp4'), by('one.mp3')]; play(queue[0]); }`);
+    await until('says when a song needs internet', `/Could not reach/.test(document.getElementById('message-text').textContent)`);
+    await js('step(1)');
+    await until('without internet, goes on to the next saved song', `current.name === 'one.mp3' && video.currentTime > 0.3`);
+
+    await tab('all'); await more('two.mp3'); await pick('Save on this phone');
+    await until('says when saving stops', `waiting.size === 1 && /connection was lost/.test(saving.error) && !following`);
+    await tab('playlists'); await click('Saved files');
+    await until('offers to try again', `document.getElementById('saving-go').textContent === 'Try again' && !document.getElementById('saving-go').hidden`);
+    await shot('saving-stopped'); await fits('Saved files');
+    win.webContents.reload(); await quiet();
+    await until('remembers what is saved and what is left', `saved.size === 1 && waiting.size === 1 && favourites.length === 1 && recent.map((f) => f.name).sort().join() === 'one.mp3,two.mp3'`);
+    await until('still offline', `saving.error && !following`);
+    seen.down = false;
+    await js('appShown()');
+    await until('goes on by itself when the app is opened with internet', `saved.size === 2 && ${idle}`);
+
+    seen.slow = true;
+    await tab('all'); await more('Film.mp4'); await pick('Save on this phone');
+    await until('shows that a video is being saved', `saving.now.endsWith('Film.mp4') && /Saving \\d+%/.test(document.getElementById('files').innerText)`);
+    await tab('playlists'); await click('Saved files'); await shot('saving');
+    await js(`document.getElementById('saving-go').click()`);
+    await until('stops saving', idle);
+    seen.slow = false;
+    await tab('all'); await js(`document.getElementById('more').click()`); await pick('Save on this phone…');
+    await until('asks before saving many', `/^Save 1 file \\(.*B\\) on this phone\\?$/.test(document.getElementById('menu-title').textContent)`);
+    await fits('Save question'); await pick('Save');
+    await until('saves a video', `saved.size === 3 && ${idle}`, 45000);
+    seen.down = true;
+    await click('Film.mp4');
+    await until('plays a saved video without internet', `current.name === 'Film.mp4' && video.currentTime > 0.5 && video.videoWidth > 0 && !hls`);
+    seen.down = false;
+    await js('goBack(); video.pause(); release(); 0');
+    await more('two.mp3'); await pick('Remove from this phone');
+    await until('removes a saved song', `saved.size === 2`);
+    for (let i = 0; i < 50 && fs.readdirSync(folder).length !== 2; i++) await wait(100);
+    assert.equal(fs.readdirSync(folder).length, 2, 'no leftovers');
+  }
+
   await js(`window.calls = []; window.Android = { inFront: () => Boolean(window.front), keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
 
-  await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
-  await js(`document.getElementById('links').value = 'https://www.1024terabox.com/s/1songsAAAA https://terabox.app/wap/share/filelist?surl=filmsBBBB hello/world'; document.querySelector('#add-form button').click()`);
-  await until('adds two links, refuses a wrong one', `sources.length === 2 && document.getElementById('add-error').textContent.includes('hello/world') && !Object.values(progress).some((p) => p.busy) && sources[0].name === 'Album'`);
-  await js(`document.getElementById('links').value = 'https://x.com/s/1lockedCCC https://x.com/s/1goneDDDDD'; document.querySelector('#add-form button').click()`);
-  await until('explains password and dead links', `/needs a password.*Open on TeraBox.*expired/s.test(document.getElementById('sources').innerText)`);
-  await shot('sources');
-  await fits('Sources');
-  await js(`document.getElementById('settings-go').click()`);
-  const update = () => js(`document.getElementById('update-go').click()`);
-  const says = (text) => `document.getElementById('update-info').textContent.includes('${text}') && !document.getElementById('update-go').disabled`;
-  await update(); await until('says when there is no update', says('newest version'));
-  seen.release = '1.12.0';
-  await update(); await until('finds an update', says('1.12.0 is available'));
-  await shot('settings'); await fits('Settings');
-  await update(); await until('explains a failed download', says('could not be downloaded'));
-  seen.release = '1.11.0';
-  await js(`latest = null; 0`);
-  await update(); await until('finds another update', says('1.11.0 is available'));
-  await update(); await until('downloads it and hands it to Android', says('Tap Update'));
-  await until('back leaves Settings', `goBack() && view === 'all'`);
-  await tab('all');
-  await until('shows all media from every link and subfolder', `${names} === 'Film.mp4|one.mp3|two.mp3'`);
-
-  await js(`window.was = library.songsAAAA[0].name; library.songsAAAA[0].name = 'A_very_long_name_without_any_spaces_that_goes_on_and_on_and_on_'.repeat(3) + '.mp3'; render()`);
-  await fits('All media');
-  await js(`library.songsAAAA[0].name = was; render(); document.querySelector('[data-type=video]').click()`);
-  await until('shows only videos', `${names} === 'Film.mp4'`);
-  await js(`document.querySelector('[data-type=""]').click()`);
-  await until('reads song details', `!reading && Object.keys(tags).length === 2 && !readingTags`);
-  await tab('albums');
-  await until('groups songs by movie, ignoring site names and soundtrack endings', `${names} === 'Road Movie' && document.querySelector('#files .meta').textContent === '2 songs'`);
-  await until('shows the album cover', `document.querySelector('#files .thumb img')?.naturalWidth > 0 && !document.querySelector('#files .thumb svg')`);
-  await shot('albums'); await fits('Albums');
-  const by = (name) => js(`document.querySelector('[data-by=${name}]').click()`);
-  await by('artist');
-  await until('groups songs without a singer', `${names} === 'Unknown artist'`);
-  await js(`window.was = tags; tags = structuredClone(tags); const [a, b] = Object.values(tags); a.artist = 'Asha, Balu'; b.artist = 'Balu feat. Chitra'; render()`);
-  await until('lists a duet under both singers', `${names} === 'Asha|Balu|Chitra' && [...document.querySelectorAll('#files .meta')].map((m) => m.textContent).join() === '1 song,2 songs,1 song'`);
-  await shot('artists'); await fits('Artists');
-  await js(`tags = was; 0`);
-  await by('language');
-  await until('groups songs of unknown language', `${names} === 'Language not known'`);
-  await click('Language not known');
-  await js(`document.getElementById('more').click()`); await fits('Languages');
-  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Set language of all…').click()`);
-  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Telugu').click()`);
-  await js(`showAlbum('')`);
-  await until('remembers a chosen language', `${names} === 'Telugu' && Object.keys(JSON.parse(localStorage.langs)).length === 2`);
-  assert.deepEqual(await js(`[languageIn('పాట', ''), languageIn('Best Hindi hits', ''), languageIn('x', 'tam'), languageIn('Song', 'eng')]`), ['Telugu', 'Hindi', 'Tamil', '']);
-  await by('album');
-  await click('Road Movie');
-  await until('album lists songs in track order', `${names} === 'two.mp3|one.mp3' && document.getElementById('title').textContent === 'Road Movie'`);
-  await shot('album'); await fits('Album');
-  await until('back returns to the albums', `goBack() && ${names} === 'Road Movie'`);
-  await tab('all');
-  await click('one.mp3');
-  await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
-  assert.equal(seen.expired, 1);
-  await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true && calls.at(-1)[5] === 'Road Movie' && calls.at(-1)[6].length === 40`);
-  await js(`window.ask = () => document.getElementById('menu').open && document.getElementById('menu-title').textContent; 0`);
-  await wait(300);
-  assert.equal(await js(`ask()`), false, 'known language, or app not on screen: no question');
-  await js(`window.savedLangs = localStorage.langs; langs = {}; updateAlbumInfo(); front = true; askLanguage()`);
-  await until('asks the language of a playing song when the app is on screen', `ask() === 'Language of one.mp3' && !video.paused`);
-  assert.equal(await js(`document.querySelector('#menu-items button').textContent`), 'Telugu', 'last choice comes first');
-  await shot('ask'); await fits('Language question');
-  await js(`document.getElementById('menu').close(); askLanguage()`); await wait(300);
-  assert.equal(await js(`ask()`), false, 'asks once each time a song is played');
-  await js(`play(current)`);
-  await until('asks again the next time it is played', `ask() === 'Language of one.mp3'`);
-  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Tamil').click(); 0`);
-  await js(`play(library.songsAAAA.find((f) => f.name === 'two.mp3'))`);
-  await until('plays another song of that album', `current.name === 'two.mp3' && video.currentTime > 0.5`);
-  assert.equal(await js(`ask()`), false, 'the album has a language now');
-  assert.equal(await js(`languageOf(current)`), 'Tamil');
-  await js(`front = false; play(library.songsAAAA.find((f) => f.name === 'one.mp3'))`);
-  await until('goes back to the first song', `current.name === 'one.mp3' && video.currentTime > 0.5`);
-  await shot('all');
-  await js(`document.getElementById('mini-open').click()`);
-  await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
-  await shot('player-audio');
-  await fits('Player');
-  await js(`video.currentTime = 40`);
-  await until('seeks', `video.currentTime > 40.3 && !video.seeking`);
-  assert.ok(seen.ranges > 0, 'range requests reach TeraBox');
-  await js(`video.pause()`);
-  await until('reports pause to the lock screen', `calls.at(-1)[1] === false && calls.at(-1)[3] > 50`);
-  await js(`video.play(); video.currentTime = video.duration - 0.5`);
-  await until('moves on to the next file', `current.name === 'two.mp3' && video.currentTime > 0.3`);
-  await js(`video.currentTime = 25`);
-  await until('at 25s', `video.currentTime > 25.2`);
-
-  await click('Film.mp4');
-  await until('offers sign-in when TeraBox gives visitors no link', `document.getElementById('message-action').textContent === 'Sign in' && !document.getElementById('message-action').hidden`);
-  await js(`document.getElementById('message-action').click()`);
-  await wait(500);
-  await js(`signedIn()`); // MainActivity does this after a successful sign-in
-  await until('plays it after sign-in', `current.name === 'Film.mp4' && video.currentTime > 0.5 && video.videoWidth > 0`);
-  await until('shows matching subtitle', `video.textTracks[0]?.mode === 'showing' && video.textTracks[0].activeCues?.[0]?.text === 'Hello subtitle'`);
-  await shot('playing');
-  await fits('Video player');
-  await until('back closes the player', `goBack() && !document.getElementById('stage').classList.contains('open')`);
-
-  win.webContents.reload();
-  await quiet();
-  await until('remembers sources and library', `sources.length === 4 && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
-  await click('two.mp3');
-  await until('resumes where it stopped', `video.currentTime > 24`);
-  await tab('folders');
-  await until('folders start at the sources', `${names}.includes('My TeraBox') && ${names}.includes('Album')`);
-  await click('Album'); await until('opens a source', `${names} === 'Album'`);
-  await click('Album'); await until('opens a subfolder', `${names} === 'CD2|one.mp3'`);
-  await until('back button goes up, then to All media', `goBack() && trail.length === 1 && goBack() && goBack() && view === 'all' && goBack() === false`);
-
-  await tab('folders');
-  await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
-  const read = async (list, covers = 1) => {
-    await js(`call('tags', { list: ${JSON.stringify(JSON.stringify(list))}, covers: ${covers} })`);
-    for (const done = []; ; await wait(50)) {
-      const { value } = await js(`call('tagged')`);
-      done.push(...value.done);
-      if (!value.left) return done;
-    }
+  /** Starts signed in with these links added; the main part checks those steps themselves. */
+  const begin = async (links) => {
+    await until('ready', `document.getElementById('host').options.length > 1`);
+    await js(`document.getElementById('links').value = '${links.map((id) => `https://x.com/s/1${id}`).join(' ')}'; document.querySelector('#add-form button').click()`);
+    await until('sources added', `sources.length === ${links.length} && !Object.values(progress).some((p) => p.busy)`);
+    await js(`call('login', { host: document.getElementById('host').value }).then(signedIn)`);
+    await until('signed in, and details read', `signedInNow && Object.keys(tags).length === 2 && !readingTags && !Object.values(progress).some((p) => p.busy)`);
   };
-  const songs = ['mp3', 'flac', 'm4a'].map((ext) => ({ path: `/${ext}/tagged.${ext}`, size: fs.statSync(path.join(MEDIA, 'tagged.' + ext)).size }));
-  for (const t of await read(songs)) {
-    assert.deepEqual([t.title, t.album, t.artist, parseInt(t.track, 10)], ['పాట Song', 'Movie', 'Singer', 7], t.path);
-    assert.match(t.cover, /^[0-9a-f]{40}$/, `${t.path} cover`);
-  }
-  seen.metas = 0;
-  const many = await read(Array.from({ length: 120 }, (_, i) => ({ ...songs[0], path: `/mp3/${i}/../tagged.mp3` })).concat(songs));
-  assert.equal(many.length, 123);
-  assert.ok(many.every((t) => t.title === 'పాట Song' && t.cover.length === 40), 'every song read');
-  assert.ok(seen.metas <= 4, `links are asked for in batches, not ${seen.metas} times`);
-  seen.bytes = 0;
-  for (const t of await read(songs, 0)) assert.deepEqual([t.title, t.album, t.cover, t.pic > 1000], ['పాట Song', 'Movie', '', true], t.path);
-  assert.ok(seen.bytes <= 60000, `names need little data, not ${seen.bytes} bytes`);
-  console.log('ok   reads details and covers from MP3, FLAC and M4A');
-  await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
-  await until('offers upload in an own folder', `!document.getElementById('upload').hidden`);
-  await shot('upload'); await fits('Own folder');
-  assert.deepEqual(await js(`call('upload', { dir: '/Shows' })`), { value: true });
-  TREE['/Shows'].push(f('/Shows/new.mp3'));
-  await js(`uploadTo = '/Shows'; uploadEnded()`);
-  await until('shows new files after an upload', `${names}.includes('new.mp3')`);
-  TREE['/Shows'].pop();
-  await js(`openFolder(trail)`);
-  await until('folder is up to date', `${names}.includes('song.mp3') && !${names}.includes('new.mp3')`);
-  await js(`document.getElementById('add-folder').click()`);
-  await until('shows an own folder in All media', `view === 'all' && sources.at(-1).name === 'Shows' && ${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|Film.mp4|one.mp3|pic.png|song.mp3|two.mp3'`);
-  TREE['/Shows'].push(f('/Shows/new.mp3'));
-  await js(`uploadEnded()`);
-  await until('adds uploaded files to All media', `${names}.includes('new.mp3')`);
-  TREE['/Shows'].pop();
-  await js(`uploadEnded()`);
-  await until('All media is up to date', `!${names}.includes('new.mp3') && !Object.values(progress).some((p) => p.busy)`);
-  await click('song.mp3');
-  await until('plays an own file from All media', `current.source === '/Shows' && video.currentTime > 0.3`);
-  await tab('sources'); await shot('own-source');
-  await js(`document.getElementById('own-go').click()`);
-  await until('opens My TeraBox from Sources', `view === 'folders' && ${names} === 'Shows'`);
-  await js(`document.getElementById('add-folder').click()`);
-  await until('lists files of overlapping sources once', `sources.length === 6 && !Object.values(progress).some((p) => p.busy) && library['/'].length === 6 && ${names}.split('song.mp3').length === 2`);
-  await tab('sources');
-  for (const name of ['My TeraBox', 'Shows']) { await more(name); await pick('Remove'); }
-  await js(`document.getElementById('own-go').click()`);
-  await until('back in My TeraBox', `sources.length === 4 && ${names} === 'Shows'`);
-  await click('Shows'); await until('folder can be added again', `${names}.includes('Ep 10.mp4') && !document.getElementById('add-folder').hidden`);
-  await click('broken.mp4');
-  await until('says why a file fails', `/720p: error 31341.*original: 127.0.0.1 .signed in., HTTP 403.*error 31326.*player: 4/s.test(document.getElementById('message-text').textContent)`);
-  assert.match((await js(`call('diagnose', { path: '/Shows/Ep 10.mp4', kind: 'video' })`)).value, /HTTP 206.*MP4 H\.264/);
-  await click('Ep 2 & #1.mp4');
-  await until('plays HLS after falling back to 480p', `video.currentTime > 0.5 && !!hls && video.videoWidth > 0`);
-  assert.ok(seen.segments > 0);
-  await js(`document.getElementById('next').click()`);
-  await until('falls back to the original file', `current.name === 'Ep 10.mp4' && !hls && video.currentTime > 0.3`);
-  await js(`window.calls = []; window.Android = { inFront: () => false, keepScreenOn() {}, nowPlaying() {}, stopped: () => calls.push('stopped') }; 0`);
-  await click('pic.png');
-  await until('shows a picture', `document.getElementById('image').naturalWidth > 0 && calls.at(-1) === 'stopped'`);
-
-  // Playlists
-  const typeName = (name) => js(`document.getElementById('menu-name').value = '${name}'; document.querySelector('#menu-items .primary').click()`);
-  await tab('all');
-  await more('two.mp3'); await pick('Add to playlist…'); await shot('menu'); await fits('Menu'); await pick('New playlist…'); await typeName('Road trip');
-  await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
-  await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
-  await tab('playlists');
-  await until('creates a playlist', `${names} === 'Road trip' && playlists[0].files.length === 2`);
-  await click('Road trip');
-  await until('keeps the order files were added in', `${names} === 'two.mp3|one.mp3'`);
-  await shot('playlist');
-  await more('one.mp3'); await pick('Move up');
-  await until('reorders', `${names} === 'one.mp3|two.mp3'`);
-  await js(`document.getElementById('play-all').click()`);
-  await until('plays a playlist in order', `current.name === 'one.mp3' && queue.length === 2 && video.currentTime > 0.3`);
-  await tab('all'); await more('Film.mp4'); await pick('Play next');
-  await js(`step(1)`); await until('Play next comes first', `current.name === 'Film.mp4'`);
-  await js(`step(1)`); await until('then the playlist goes on', `current.name === 'two.mp3'`);
-  await tab('playlists'); await click('Road trip');
-  const options = () => js(`document.getElementById('more').click()`);
-  await options(); await fits('Playlist'); await pick('Rename'); await typeName('Drive');
-  await more('one.mp3'); await pick('Remove from this playlist');
-  await js(`addTo(playlists[0], Array.from({ length: 2000 }, (_, i) => ({ path: 'share:x:/long folder name/' + i, name: 'n' + i, kind: 'audio' })))`);
-  await wait(500);
-  win.webContents.reload();
-  await quiet();
-  await until('saves playlists, even long ones', `playlists[0]?.name === 'Drive' && playlists[0].files.length === 2001`);
-  await tab('playlists'); await click('Drive');
-  await options(); await pick('Delete'); await pick('Delete playlist');
-  await until('deletes a playlist', `playlists.length === 0 && ${names} === ''`);
-
-  await tab('sources');
-  await more('Album'); await pick('Remove');
-  await tab('all');
-  await until('removing a source removes its media', `sources.length === 3 && ${names} === 'Film.mp4'`);
-  await js(`document.getElementById('logout').click()`); await pick('Sign out');
-  await until('signs out', `!signedInNow`);
-  assert.equal((await js(`call('list', { dir: '/' })`)).error.code, 'LOGIN');
-  assert.equal((await fetch(new URL('/', url))).status, 404, 'no access without the secret path');
-  assert.equal((await fetch(new URL('/wrong/api/state', url))).status, 404);
+  if (PART === 'main') await mainPart();
+  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await ownFiles(); }
+  if (PART === 'lists') { await begin(['songsAAAA', 'filmsBBBB']); await listsAndSaving(); }
   console.log('All checks passed');
+
+  async function mainPart() {
+    await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
+    await js(`document.getElementById('links').value = 'https://www.1024terabox.com/s/1songsAAAA https://terabox.app/wap/share/filelist?surl=filmsBBBB hello/world'; document.querySelector('#add-form button').click()`);
+    await until('adds two links, refuses a wrong one', `sources.length === 2 && document.getElementById('add-error').textContent.includes('hello/world') && !Object.values(progress).some((p) => p.busy) && sources[0].name === 'Album'`);
+    await js(`document.getElementById('links').value = 'https://x.com/s/1lockedCCC https://x.com/s/1goneDDDDD'; document.querySelector('#add-form button').click()`);
+    await until('explains password and dead links', `/needs a password.*Open on TeraBox.*expired/s.test(document.getElementById('sources').innerText)`);
+    await shot('sources');
+    await fits('Sources');
+    await js(`document.getElementById('settings-go').click()`);
+    const update = () => js(`document.getElementById('update-go').click()`);
+    const says = (text) => `document.getElementById('update-info').textContent.includes('${text}') && !document.getElementById('update-go').disabled`;
+    await update(); await until('says when there is no update', says('newest version'));
+    seen.release = '1.12.0';
+    await update(); await until('finds an update', says('1.12.0 is available'));
+    await shot('settings'); await fits('Settings');
+    await update(); await until('explains a failed download', says('could not be downloaded'));
+    seen.release = '1.11.0';
+    await js(`latest = null; 0`);
+    await update(); await until('finds another update', says('1.11.0 is available'));
+    await update(); await until('downloads it and hands it to Android', says('Tap Update'));
+    await until('back leaves Settings', `goBack() && view === 'all'`);
+    await tab('all');
+    await until('shows all media from every link and subfolder', `${names} === 'Film.mp4|one.mp3|two.mp3'`);
+
+    await js(`window.was = library.songsAAAA[0].name; library.songsAAAA[0].name = 'A_very_long_name_without_any_spaces_that_goes_on_and_on_and_on_'.repeat(3) + '.mp3'; render()`);
+    await fits('All media');
+    await js(`library.songsAAAA[0].name = was; render(); document.querySelector('[data-type=video]').click()`);
+    await until('shows only videos', `${names} === 'Film.mp4'`);
+    await js(`document.querySelector('[data-type=""]').click()`);
+    await until('reads song details', `!reading && Object.keys(tags).length === 2 && !readingTags`);
+    await tab('albums');
+    await until('groups songs by movie, ignoring site names and soundtrack endings', `${names} === 'Road Movie' && document.querySelector('#files .meta').textContent === '2 songs'`);
+    await until('shows the album cover', `document.querySelector('#files .thumb img')?.naturalWidth > 0 && !document.querySelector('#files .thumb svg')`);
+    await shot('albums'); await fits('Albums');
+    const by = (name) => js(`document.querySelector('[data-by=${name}]').click()`);
+    await by('artist');
+    await until('groups songs without a singer', `${names} === 'Unknown artist'`);
+    await js(`window.was = tags; tags = structuredClone(tags); const [a, b] = Object.values(tags); a.artist = 'Asha, Balu'; b.artist = 'Balu feat. Chitra'; render()`);
+    await until('lists a duet under both singers', `${names} === 'Asha|Balu|Chitra' && [...document.querySelectorAll('#files .meta')].map((m) => m.textContent).join() === '1 song,2 songs,1 song'`);
+    await shot('artists'); await fits('Artists');
+    await js(`tags = was; 0`);
+    await by('language');
+    await until('groups songs of unknown language', `${names} === 'Language not known'`);
+    await click('Language not known');
+    await js(`document.getElementById('more').click()`); await fits('Languages');
+    await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Set language of all…').click()`);
+    await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Telugu').click()`);
+    await js(`showAlbum('')`);
+    await until('remembers a chosen language', `${names} === 'Telugu' && Object.keys(JSON.parse(localStorage.langs)).length === 2`);
+    assert.deepEqual(await js(`[languageIn('పాట', ''), languageIn('Best Hindi hits', ''), languageIn('x', 'tam'), languageIn('Song', 'eng')]`), ['Telugu', 'Hindi', 'Tamil', '']);
+    await by('album');
+    await click('Road Movie');
+    await until('album lists songs in track order', `${names} === 'two.mp3|one.mp3' && document.getElementById('title').textContent === 'Road Movie'`);
+    await shot('album'); await fits('Album');
+    await until('back returns to the albums', `goBack() && ${names} === 'Road Movie'`);
+    await tab('all');
+    await click('one.mp3');
+    await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
+    assert.equal(seen.expired, 1);
+    await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true && calls.at(-1)[5] === 'Road Movie' && calls.at(-1)[6].length === 40`);
+    await js(`window.ask = () => document.getElementById('menu').open && document.getElementById('menu-title').textContent; 0`);
+    await wait(300);
+    assert.equal(await js(`ask()`), false, 'known language, or app not on screen: no question');
+    await js(`window.savedLangs = localStorage.langs; langs = {}; updateAlbumInfo(); front = true; askLanguage()`);
+    await until('asks the language of a playing song when the app is on screen', `ask() === 'Language of one.mp3' && !video.paused`);
+    assert.equal(await js(`document.querySelector('#menu-items button').textContent`), 'Telugu', 'last choice comes first');
+    await shot('ask'); await fits('Language question');
+    await js(`document.getElementById('menu').close(); askLanguage()`); await wait(300);
+    assert.equal(await js(`ask()`), false, 'asks once each time a song is played');
+    await js(`play(current)`);
+    await until('asks again the next time it is played', `ask() === 'Language of one.mp3'`);
+    await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Tamil').click(); 0`);
+    await js(`play(library.songsAAAA.find((f) => f.name === 'two.mp3'))`);
+    await until('plays another song of that album', `current.name === 'two.mp3' && video.currentTime > 0.5`);
+    assert.equal(await js(`ask()`), false, 'the album has a language now');
+    assert.equal(await js(`languageOf(current)`), 'Tamil');
+    await js(`front = false; play(library.songsAAAA.find((f) => f.name === 'one.mp3'))`);
+    await until('goes back to the first song', `current.name === 'one.mp3' && video.currentTime > 0.5`);
+    await shot('all');
+    await js(`document.getElementById('mini-open').click()`);
+    await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
+    await shot('player-audio');
+    await fits('Player');
+    await js(`video.currentTime = 40`);
+    await until('seeks', `video.currentTime > 40.3 && !video.seeking`);
+    assert.ok(seen.ranges > 0, 'range requests reach TeraBox');
+    await js(`video.pause()`);
+    await until('reports pause to the lock screen', `calls.at(-1)[1] === false && calls.at(-1)[3] > 50`);
+    await js(`video.play(); video.currentTime = video.duration - 0.5`);
+    await until('moves on to the next file', `current.name === 'two.mp3' && video.currentTime > 0.3`);
+    await js(`video.currentTime = 25`);
+    await until('at 25s', `video.currentTime > 25.2`);
+
+    await click('Film.mp4');
+    await until('offers sign-in when TeraBox gives visitors no link', `document.getElementById('message-action').textContent === 'Sign in' && !document.getElementById('message-action').hidden`);
+    await js(`document.getElementById('message-action').click()`);
+    await wait(500);
+    await js(`signedIn()`); // MainActivity does this after a successful sign-in
+    await until('plays it after sign-in', `current.name === 'Film.mp4' && video.currentTime > 0.5 && video.videoWidth > 0`);
+    await until('shows matching subtitle', `video.textTracks[0]?.mode === 'showing' && video.textTracks[0].activeCues?.[0]?.text === 'Hello subtitle'`);
+    await shot('playing');
+    await fits('Video player');
+    await until('back closes the player', `goBack() && !document.getElementById('stage').classList.contains('open')`);
+
+    win.webContents.reload();
+    await quiet();
+    await until('remembers sources and library', `sources.length === 4 && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
+    await click('two.mp3');
+    await until('resumes where it stopped', `video.currentTime > 24`);
+    await tab('folders');
+    await until('folders start at the sources', `${names}.includes('My TeraBox') && ${names}.includes('Album')`);
+    await click('Album'); await until('opens a source', `${names} === 'Album'`);
+    await click('Album'); await until('opens a subfolder', `${names} === 'CD2|one.mp3'`);
+    await until('back button goes up, then to All media', `goBack() && trail.length === 1 && goBack() && goBack() && view === 'all' && goBack() === false`);
+
+  }
+
+  async function ownFiles() {
+    await tab('folders');
+    await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
+    const read = async (list, covers = 1) => {
+      await js(`call('tags', { list: ${JSON.stringify(JSON.stringify(list))}, covers: ${covers} })`);
+      for (const done = []; ; await wait(50)) {
+        const { value } = await js(`call('tagged')`);
+        done.push(...value.done);
+        if (!value.left) return done;
+      }
+    };
+    const songs = ['mp3', 'flac', 'm4a'].map((ext) => ({ path: `/${ext}/tagged.${ext}`, size: fs.statSync(path.join(MEDIA, 'tagged.' + ext)).size }));
+    for (const t of await read(songs)) {
+      assert.deepEqual([t.title, t.album, t.artist, parseInt(t.track, 10)], ['పాట Song', 'Movie', 'Singer', 7], t.path);
+      assert.match(t.cover, /^[0-9a-f]{40}$/, `${t.path} cover`);
+    }
+    seen.metas = 0;
+    const many = await read(Array.from({ length: 120 }, (_, i) => ({ ...songs[0], path: `/mp3/${i}/../tagged.mp3` })).concat(songs));
+    assert.equal(many.length, 123);
+    assert.ok(many.every((t) => t.title === 'పాట Song' && t.cover.length === 40), 'every song read');
+    // Each of the 8 workers can start with a song no batch has covered yet, then 3 batches cover the rest.
+    assert.ok(seen.metas <= 11, `links are asked for in batches, not ${seen.metas} times`);
+    seen.bytes = 0;
+    for (const t of await read(songs, 0)) assert.deepEqual([t.title, t.album, t.cover, t.pic > 1000], ['పాట Song', 'Movie', '', true], t.path);
+    assert.ok(seen.bytes <= 60000, `names need little data, not ${seen.bytes} bytes`);
+    console.log('ok   reads details and covers from MP3, FLAC and M4A');
+    await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
+    await until('offers upload in an own folder', `!document.getElementById('upload').hidden`);
+    await shot('upload'); await fits('Own folder');
+    assert.deepEqual(await js(`call('upload', { dir: '/Shows' })`), { value: true });
+    TREE['/Shows'].push(f('/Shows/new.mp3'));
+    await js(`uploadTo = '/Shows'; uploadEnded()`);
+    await until('shows new files after an upload', `${names}.includes('new.mp3')`);
+    TREE['/Shows'].pop();
+    await js(`openFolder(trail)`);
+    await until('folder is up to date', `${names}.includes('song.mp3') && !${names}.includes('new.mp3')`);
+    await js(`document.getElementById('add-folder').click()`);
+    await until('shows an own folder in All media', `view === 'all' && sources.at(-1).name === 'Shows' && ${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|Film.mp4|one.mp3|pic.png|song.mp3|two.mp3'`);
+    TREE['/Shows'].push(f('/Shows/new.mp3'));
+    await js(`uploadEnded()`);
+    await until('adds uploaded files to All media', `${names}.includes('new.mp3')`);
+    TREE['/Shows'].pop();
+    await js(`uploadEnded()`);
+    await until('All media is up to date', `!${names}.includes('new.mp3') && !Object.values(progress).some((p) => p.busy)`);
+    await click('song.mp3');
+    await until('plays an own file from All media', `current.source === '/Shows' && video.currentTime > 0.3`);
+    await tab('sources'); await shot('own-source');
+    await js(`document.getElementById('own-go').click()`);
+    await until('opens My TeraBox from Sources', `view === 'folders' && ${names} === 'Shows'`);
+    await js(`document.getElementById('add-folder').click()`);
+    await until('lists files of overlapping sources once', `sources.length === 6 && !Object.values(progress).some((p) => p.busy) && library['/'].length === 6 && ${names}.split('song.mp3').length === 2`);
+    await tab('sources');
+    for (const name of ['My TeraBox', 'Shows']) { await more(name); await pick('Remove'); }
+    await js(`document.getElementById('own-go').click()`);
+    await until('back in My TeraBox', `sources.length === 4 && ${names} === 'Shows'`);
+    await click('Shows'); await until('folder can be added again', `${names}.includes('Ep 10.mp4') && !document.getElementById('add-folder').hidden`);
+    await click('broken.mp4');
+    await until('says why a file fails', `/720p: error 31341.*original: 127.0.0.1 .signed in., HTTP 403.*error 31326.*player: 4/s.test(document.getElementById('message-text').textContent)`);
+    assert.match((await js(`call('diagnose', { path: '/Shows/Ep 10.mp4', kind: 'video' })`)).value, /HTTP 206.*MP4 H\.264/);
+    await click('Ep 2 & #1.mp4');
+    await until('plays HLS after falling back to 480p', `video.currentTime > 0.5 && !!hls && video.videoWidth > 0`);
+    assert.ok(seen.segments > 0);
+    await js(`document.getElementById('next').click()`);
+    await until('falls back to the original file', `current.name === 'Ep 10.mp4' && !hls && video.currentTime > 0.3`);
+    await js(`window.calls = []; window.Android = { inFront: () => false, keepScreenOn() {}, nowPlaying() {}, stopped: () => calls.push('stopped') }; 0`);
+    await click('pic.png');
+    await until('shows a picture', `document.getElementById('image').naturalWidth > 0 && calls.at(-1) === 'stopped'`);
+
+    // Playlists
+    const typeName = (name) => js(`document.getElementById('menu-name').value = '${name}'; document.querySelector('#menu-items .primary').click()`);
+    await tab('all');
+    await more('two.mp3'); await pick('Add to playlist…'); await shot('menu'); await fits('Menu'); await pick('New playlist…'); await typeName('Road trip');
+    await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
+    await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
+    await tab('playlists');
+    await until('creates a playlist', `${names} === 'Favourites|Recently played|Saved files|Road trip' && playlists[0].files.length === 2`);
+    await click('Road trip');
+    await until('keeps the order files were added in', `${names} === 'two.mp3|one.mp3'`);
+    await shot('playlist');
+    await more('one.mp3'); await pick('Move up');
+    await until('reorders', `${names} === 'one.mp3|two.mp3'`);
+    await js(`document.getElementById('play-all').click()`);
+    await until('plays a playlist in order', `current.name === 'one.mp3' && queue.length === 2 && video.currentTime > 0.3`);
+    await tab('all'); await more('Film.mp4'); await pick('Play next');
+    await js(`step(1)`); await until('Play next comes first', `current.name === 'Film.mp4'`);
+    await js(`step(1)`); await until('then the playlist goes on', `current.name === 'two.mp3'`);
+    await tab('playlists'); await click('Road trip');
+    const options = () => js(`document.getElementById('more').click()`);
+    await options(); await fits('Playlist'); await pick('Rename'); await typeName('Drive');
+    await more('one.mp3'); await pick('Remove from this playlist');
+    await js(`addTo(playlists[0], Array.from({ length: 2000 }, (_, i) => ({ path: 'share:x:/long folder name/' + i, name: 'n' + i, kind: 'audio' })))`);
+    await wait(500);
+    win.webContents.reload();
+    await quiet();
+    await until('saves playlists, even long ones', `playlists[0]?.name === 'Drive' && playlists[0].files.length === 2001`);
+    await tab('playlists'); await click('Drive');
+    await options(); await pick('Delete'); await pick('Delete playlist');
+    await until('deletes a playlist', `playlists.length === 0 && ${names} === 'Favourites|Recently played|Saved files'`);
+
+    await tab('sources');
+    await more('Album'); await pick('Remove');
+    await tab('all');
+    await until('removing a source removes its media', `sources.length === 3 && ${names} === 'Film.mp4'`);
+    await js(`document.getElementById('logout').click()`); await pick('Sign out');
+    await until('signs out', `!signedInNow`);
+    assert.equal((await js(`call('list', { dir: '/' })`)).error.code, 'LOGIN');
+    assert.equal((await fetch(new URL('/', url))).status, 404, 'no access without the secret path');
+    assert.equal((await fetch(new URL('/wrong/api/state', url))).status, 404);
+  }
 }
 
-server.listen(0, '127.0.0.1', () => {
-  const jdk = process.env.JAVA_HOME || 'C:/Program Files/Android/Android Studio/jbr';
-  const root = path.join(__dirname, '..');
+const root = path.join(__dirname, '..');
+const jdk = process.env.JAVA_HOME || 'C:/Program Files/Android/Android Studio/jbr';
+
+function runPart() {
+  fs.rmSync(WORK, { recursive: true, force: true });
+  server.listen(0, '127.0.0.1', () => {
+    const java = spawn(path.join(jdk, 'bin', 'java'), ['-cp', ['build/test', 'test/lib/json.jar'].join(path.delimiter),
+      'app.teraplayer.DevServer', `http://127.0.0.1:${server.address().port}`, 'android/assets', WORK], { cwd: root });
+    const finish = (code) => { java.kill(); app.exit(code); };
+    java.stderr.pipe(process.stderr);
+    java.on('error', (e) => { console.error(e); finish(1); });
+    java.stdout.once('data', (d) => run(String(d).trim()).then(() => finish(0), (e) => { console.error(e); finish(1); }));
+  });
+}
+
+/** Compiles once, then runs every part; fails if any part does. */
+async function runAll() {
   const src = 'android/java/app/teraplayer';
   execFileSync(path.join(jdk, 'bin', 'javac'), ['-nowarn', '-XDignore.symbol.file', '-cp', 'test/lib/json.jar', '-d', 'build/test',
-    ...['Platform', 'Tags', 'TeraBox', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
-  const java = spawn(path.join(jdk, 'bin', 'java'), ['-cp', ['build/test', 'test/lib/json.jar'].join(path.delimiter),
-    'app.teraplayer.DevServer', `http://127.0.0.1:${server.address().port}`, 'android/assets'], { cwd: root });
-  const finish = (code) => { java.kill(); app.exit(code); };
-  java.stderr.pipe(process.stderr);
-  java.on('error', (e) => { console.error(e); finish(1); });
-  java.stdout.once('data', (d) => run(String(d).trim()).then(() => finish(0), (e) => { console.error(e); finish(1); }));
-});
+    ...['Platform', 'Tags', 'TeraBox', 'Saver', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
+  const codes = await Promise.all(['main', 'own', 'lists'].map((part) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [__filename], { cwd: root, env: { ...process.env, TEST_PART: part } });
+    for (const from of [child.stdout, child.stderr]) {
+      require('node:readline').createInterface({ input: from }).on('line', (line) => console.log(`${part}: ${line}`));
+    }
+    child.on('close', (code) => resolve(code ?? 1));
+  })));
+  const ok = codes.every((c) => c === 0);
+  console.log(ok ? 'All parts passed' : 'FAILED');
+  app.exit(ok ? 0 : 1);
+}
+if (PART) runPart(); else runAll().catch((e) => { console.error(e); app.exit(1); });

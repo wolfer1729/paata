@@ -141,7 +141,7 @@ public final class MainActivity extends Activity implements Platform {
     @Override protected void onResume() {
         super.onResume();
         inFront = true;
-        web.evaluateJavascript("window.askLanguage && askLanguage()", null);
+        web.evaluateJavascript("window.appShown && appShown()", null);
     }
 
     @Override protected void onPause() {
@@ -263,6 +263,15 @@ public final class MainActivity extends Activity implements Platform {
         dir.mkdirs();
         return dir;
     }
+    @Override public File saved() {
+        File dir = new File(getFilesDir(), "saved");
+        dir.mkdirs();
+        return dir;
+    }
+    @Override public void saving(String name, int left, int percent) {
+        runOnUiThread(() -> SaveService.show(getApplicationContext(), name, left, percent));
+    }
+    @Override public long patience() { return 2000; }
     @Override public byte[] shrink(byte[] picture) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;

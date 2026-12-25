@@ -163,3 +163,10 @@ input, textarea { user-select: text; border: 0; border-radius: 12px; background:
 #settings-view h2:first-child { margin-top: 8px; }
 .wide-in { width: 100%; margin-top: 20px; }
 #update-info:empty { display: none; }
+
+/* ---- favourites and saved files ---- */
+#heart[aria-pressed=true] { color: var(--accent); }
+#heart[aria-pressed=true] svg, .mark .heart { fill: currentColor; }
+.mark svg { width: 14px; height: 14px; margin-right: 5px; vertical-align: -2px; color: var(--accent); }
+.mark svg:not(.heart) { stroke-width: 2.4; }
+#stage[data-kind=image] #heart { display: none; }

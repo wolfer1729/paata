@@ -28,6 +28,10 @@ const progress = {};   // source id -> { busy, error }
 let signedInNow = false;
 let playlists = [];    // [{ name, files }]
 let openList = null;   // the playlist being shown
+let favourites = [], recent = []; // files, newest first
+let saved = new Map(); // path -> file, for those kept on this phone
+let waiting = new Map(); // the same, for those still to be saved
+let saving = { now: '', percent: 0, error: '' };
 let groupBy = localStorage.getItem('groupBy') || 'album'; // or 'artist' or 'language'
 let openAlbum = '';    // key of the album, artist or language being shown
 let langs = {};        // audio file path -> language the user chose
@@ -274,6 +278,7 @@ $('signin-go').onclick = signIn;
 function loginEnded(message) { $('signin-error').textContent = message; if (message) show('settings'); }
 function signedIn() {
   signedInNow = true;
+  if (waiting.size) save([]);
   drawSources();
   if (current && !$('message').hidden) play(current);
   refreshAll();
@@ -511,7 +516,7 @@ async function readTags() {
 }
 /** Forgets songs and covers that are no longer used anywhere. */
 function tidyTags() {
-  const used = new Set([...Object.values(library).flat(), ...playlists.flatMap((p) => p.files)].map((f) => f.path));
+  const used = new Set([...Object.values(library).flat(), ...[...playlists, ...BUILT_IN].flatMap((p) => p.files)].map((f) => f.path));
   for (const path of Object.keys(tags)) if (!used.has(path)) delete tags[path];
   return call('covers', { keep: JSON.stringify([...new Set(Object.values(tags).map((t) => t.cover).filter(Boolean))]) });
 }
@@ -562,23 +567,142 @@ $('menu').onclick = (e) => { if (e.target === $('menu')) $('menu').close(); }; /
 // ---------- playlists ----------
 async function savePlaylists() {
   const { error } = await call('playlists', { list: JSON.stringify(playlists) });
-  if (view === 'playlists') openPlaylist(openList);
+  if (view === 'playlists') { fillPlaylist(); render(); }
   if (error) toast(`Could not save the playlist. ${error.message}`);
 }
 function openPlaylist(list) {
   openList = list;
   $('filter').value = '';
   $('scroll').scrollTop = 0;
+  fillPlaylist();
+  render();
+}
+function fillPlaylist() {
+  const list = openList;
   setTitle(list ? list.name : 'Playlists', Boolean(list));
   if (list) {
     // Prefer the latest details, but keep files whose source was removed.
     const latest = new Map(sources.flatMap((x) => library[x.id] || []).map((f) => [f.path, f]));
     entries = list.files.map((f) => latest.get(f.path) || f);
   } else {
-    entries = playlists.map((p) => ({ name: p.name, path: '', isDir: true, kind: 'list', list: p }));
+    entries = [...BUILT_IN, ...playlists].map((p) => ({ name: p.name, path: '', isDir: true, kind: p.icon || 'list', list: p }));
   }
-  render();
 }
+
+// ---------- favourites, recently played, and files saved on this phone ----------
+const SAVED = { name: 'Saved files', icon: 'save', get files() { return [...saved.values()]; }, hint: 'Nothing saved yet. Tap ⋮ beside a song and choose Save on this phone, or use the ⋮ at the top for a whole album. Saved songs play without internet.' };
+const BUILT_IN = [
+  { name: 'Favourites', icon: 'heart', get files() { return favourites; }, hint: 'No favourites yet. Tap the heart in the player, or ⋮ beside any song or video.' },
+  { name: 'Recently played', icon: 'recent', get files() { return recent; }, hint: 'What you play shows up here.' },
+  SAVED,
+];
+async function keepList(name, list) {
+  const { error } = await call(name, { list: JSON.stringify(list) });
+  if (error) toast(error.message);
+}
+/** After a change to one of these lists: marks in rows, and the list itself if it is open. */
+function listChanged(list) {
+  drawMarks();
+  if (view === 'playlists' && (!openList || openList === list)) { fillPlaylist(); render(); }
+}
+const isFavourite = (f) => favourites.some((x) => x.path === f.path);
+function favourite(f) {
+  const had = isFavourite(f);
+  favourites = had ? favourites.filter((x) => x.path !== f.path) : [f, ...favourites];
+  keepList('favourites', favourites);
+  toast(had ? 'Removed from Favourites' : 'Added to Favourites');
+  showHeart();
+  listChanged(BUILT_IN[0]);
+}
+const showHeart = () => $('heart').setAttribute('aria-pressed', Boolean(current && isFavourite(current)));
+let heardId = 0;
+/** Something counts as played after five seconds, so skipping past songs does not fill the list. */
+function noteHeard() {
+  if (!current || current.kind === 'image' || heardId === playId) return;
+  let heard = 0;
+  for (let i = 0; i < video.played.length; i++) heard += video.played.end(i) - video.played.start(i);
+  if (heard < 5 && !video.ended) return;
+  heardId = playId;
+  recent = [current, ...recent.filter((f) => f.path !== current.path)].slice(0, 100);
+  keepList('recent', recent);
+}
+video.addEventListener('timeupdate', noteHeard);
+
+const isSaved = (f) => saved.has(f.path);
+/** Saves files on the phone; with none, tries again what is left. */
+async function save(files) {
+  const fresh = files.filter((f) => !isSaved(f) && !waiting.has(f.path));
+  for (const f of fresh) waiting.set(f.path, f);
+  saving.error = '';
+  const { error } = await call('save', { list: JSON.stringify(fresh) });
+  if (error) { for (const f of fresh) waiting.delete(f.path); toast(error.message); }
+  else if (fresh.length) toast(`Saving ${count(fresh.length, 'file')} on this phone`);
+  drawSaving();
+  followSaving();
+}
+async function unsave(files) {
+  for (const f of files) { saved.delete(f.path); waiting.delete(f.path); }
+  if (!waiting.size) saving = { now: '', percent: 0, error: '' };
+  listChanged(SAVED);
+  const { error } = await call('unsave', { paths: JSON.stringify(files.map((f) => f.path)) });
+  if (error) toast(error.message);
+}
+let following = false, followMore = false;
+async function followSaving() {
+  followMore = true;
+  if (following) return;
+  following = true;
+  while (followMore) {
+    followMore = false;
+    const { value } = await call('saving');
+    if (!value) break;
+    const { done, gone, left, error } = value;
+    // The user can take a file off the phone just before this reply.
+    for (const f of done) if (waiting.delete(f.path)) saved.set(f.path, f);
+    for (const path of gone) waiting.delete(path);
+    if (gone.length) toast(`${count(gone.length, 'file')} no longer on TeraBox`);
+    if (error && !saving.error) toast(`Saving stopped. ${error}`);
+    else if (done.length && !left) toast('Saved on this phone');
+    saving = value;
+    if (done.length || gone.length) listChanged(SAVED); else drawSaving();
+    if (!left || error) continue;
+    followMore = true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  following = false;
+}
+const savingText = () => (!waiting.size ? '' : saving.error ? `${count(waiting.size, 'file')} not saved yet. ${saving.error}` : `Saving ${count(waiting.size, 'file')} · ${saving.percent}%`);
+function drawSaving() {
+  drawMarks();
+  if (view === 'playlists') drawStatus();
+}
+/** Small signs in front of a row's details: favourite, saved, or on its way. */
+function drawMark(mark, path) {
+  const signs = [];
+  if (isFavourite({ path })) { const heart = icon('heart'); heart.classList.add('heart'); signs.push(heart); }
+  if (saved.has(path)) signs.push(icon('save'));
+  else if (waiting.has(path)) signs.push(saving.error ? 'Not saved yet · ' : saving.now === path ? `Saving ${saving.percent}% · ` : 'Waiting to save · ');
+  mark.replaceChildren(...signs);
+}
+function drawMarks() { for (const m of $('files').querySelectorAll('.mark')) drawMark(m, m.closest('.file').dataset.path); }
+const sizeOf = (files) => bytes(files.reduce((n, f) => n + (f.size || 0), 0));
+/** Menu choices for keeping files on the phone. */
+function saveChoices(files) {
+  const fresh = files.filter((f) => !isSaved(f) && !waiting.has(f.path)), here = files.filter(isSaved), coming = files.filter((f) => waiting.has(f.path));
+  const one = files.length === 1;
+  return [
+    ...(fresh.length ? [[one ? 'Save on this phone' : 'Save on this phone…', () => (one ? save(fresh)
+      : menu(`Save ${count(fresh.length, 'file')} (${sizeOf(fresh)}) on this phone?`, [['Save', () => save(fresh)]]))]] : []),
+    ...(coming.length ? [['Stop saving', () => unsave(coming)]] : []),
+    ...(here.length ? [[one ? 'Remove from this phone' : 'Remove from this phone…', () => (one ? unsave(here)
+      : menu(`Remove ${count(here.length, 'saved file')} (${sizeOf(here)}) from this phone? They stay on TeraBox.`, [['Remove', () => unsave(here)]]))]] : []),
+  ];
+}
+$('saving-go').onclick = () => (saving.error ? save([]) : unsave([...waiting.values()]));
+$('heart').onclick = () => { if (current) favourite(current); };
+/** The app calls this whenever it comes to the front. */
+window.appShown = () => { askLanguage(); if (waiting.size && saving.error) save([]); };
+
 function newPlaylist(files = []) {
   askName('New playlist', '', (name) => {
     playlists.push({ name, files: [] });
@@ -607,9 +731,9 @@ function playNext(f) {
   upNext.push(f);
 }
 function fileMenu(f) {
-  const items = [['Play next', () => playNext(f)], ['Add to playlist…', () => choosePlaylist([f])],
-    ...(f.kind === 'audio' ? [['Set language…', () => chooseLanguage([f])]] : [])];
-  if (view === 'playlists' && openList) {
+  const items = [['Play next', () => playNext(f)], [isFavourite(f) ? 'Remove from Favourites' : 'Add to Favourites', () => favourite(f)], ['Add to playlist…', () => choosePlaylist([f])],
+    ...(f.kind === 'audio' ? [['Set language…', () => chooseLanguage([f])]] : []), ...saveChoices([f])];
+  if (view === 'playlists' && openList && !openList.icon) {
     const list = openList, i = list.files.findIndex((x) => x.path === f.path);
     const move = (to) => { list.files.splice(to, 0, ...list.files.splice(i, 1)); savePlaylists(); };
     if (i > 0) items.push(['Move up', () => move(i - 1)]);
@@ -621,10 +745,13 @@ function fileMenu(f) {
 $('new-list').onclick = () => newPlaylist();
 $('more').onclick = () => {
   const list = view === 'playlists' && openList, files = shown.filter(isPlayable), songs = files.filter((f) => f.kind === 'audio');
+  const coming = list === SAVED ? [...waiting.values()] : [];
   menu($('title').textContent, [
     ...(files.length && view !== 'playlists' ? [['Add all to playlist…', () => choosePlaylist(files)]] : []),
     ...(songs.length && view !== 'all' ? [['Set language of all…', () => chooseLanguage(songs)]] : []),
-    ...(list ? [
+    ...(files.length || coming.length ? saveChoices([...files, ...coming]) : []),
+    ...(list === BUILT_IN[1] && files.length ? [['Clear this list', () => { recent = []; keepList('recent', recent); listChanged(list); }]] : []),
+    ...(list && !list.icon ? [
       ['Rename', () => askName('Rename playlist', list.name, (name) => { list.name = name; savePlaylists(); })],
       ['Delete', () => menu(`Delete "${list.name}"?`, [['Delete playlist', () => {
         playlists = playlists.filter((p) => p !== list);
@@ -673,21 +800,30 @@ function render() {
   shown = files.filter((f) => f.kind && (!type || f.kind === type) && `${f.name} ${titleOf(f)} ${tags[f.path]?.album || ''} ${tags[f.path]?.artist || ''}`.toLowerCase().includes(term))
     .sort((a, b) => (view === 'playlists' ? 0 : album && groupBy === 'album' ? (tags[a.path]?.track || 999) - (tags[b.path]?.track || 999) || byName(a.name, b.name) : Boolean(b.isDir) - Boolean(a.isDir) || order(a, b)));
   $('files').replaceChildren(...shown.map(row));
-  const media = shown.filter((f) => !f.isDir).length;
   $('play-row').hidden = !shown.some(isPlayable);
   $('tools').hidden = !files.length;
   const open = view === 'folders' && trail.at(-1)?.path;
   $('upload').hidden = !open || !isOwn(open);
   $('add-folder').hidden = !open || !isOwn(open) || sources.some((x) => x.id === open);
   $('sort-go').hidden = view === 'playlists' || Boolean(album); // these keep the order you give them
+  drawStatus();
   $('new-list').hidden = view !== 'playlists' || Boolean(openList);
   $('empty-go').hidden = shown.length > 0 || sources.length > 0 || view === 'playlists';
+}
+/** The line above the list, which also tells how saving goes. */
+function drawStatus() {
+  const grouped = $('files').classList.contains('grid'), term = $('filter').value.trim(), media = shown.filter((f) => !f.isDir).length;
+  $('saving-go').hidden = openList !== SAVED || view !== 'playlists' || !waiting.size;
+  $('saving-go').textContent = saving.error ? 'Try again' : 'Stop saving';
   $('status').classList.toggle('empty', !shown.length);
-  $('status').textContent = found && shown.length && !album ? `${count(shown.length, groupBy)}${reading ? ` · ${readingCovers ? 'Loading covers' : 'Reading songs'}: ${reading} left` : ''}`
+  $('status').textContent = grouped && shown.length ? `${count(shown.length, groupBy)}${reading ? ` · ${readingCovers ? 'Loading covers' : 'Reading songs'}: ${reading} left` : ''}`
+    : view === 'playlists' && (openList === SAVED || !openList) && waiting.size && !term ? savingText()
+    : view === 'playlists' && !openList && !playlists.length && !term ? 'Make a playlist, then tap ⋮ beside any song or video to add it.'
+    : openList === SAVED && view === 'playlists' && shown.length ? `${count(media, 'file')} · ${sizeOf(shown)}`
     : shown.length && !media ? ''
     : shown.length ? count(media, 'file')
     : term ? 'Nothing matches that search.'
-      : view === 'playlists' ? (openList ? 'This playlist is empty. Tap ⋮ beside any song or video to add it.' : 'Make a playlist, then tap ⋮ beside any song or video to add it.')
+      : view === 'playlists' ? (openList?.hint ? openList.hint : openList ? 'This playlist is empty. Tap ⋮ beside any song or video to add it.' : 'Make a playlist, then tap ⋮ beside any song or video to add it.')
       : !sources.length ? 'Add a TeraBox folder and everything in it shows up here.'
       : view === 'albums' ? 'No songs yet. Songs from your added folders are grouped by movie or album here.'
       : view === 'all' && sources.some((x) => progress[x.id]?.busy) ? 'Looking for media…' : 'No music, videos or pictures here.';
@@ -717,6 +853,7 @@ function row(f) {
   const meta = document.createElement('span');
   meta.className = 'meta';
   meta.textContent = f.album ? count(f.album.files.length, 'song') : f.list ? count(f.list.files.length, 'file') : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'albums' && groupBy !== 'artist' || view === 'all' && $('sort').value === 'artist' ? tags[f.path]?.artist : tags[f.path]?.album || (view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name)].filter(Boolean).join(' · ');
+  if (isPlayable(f)) { const mark = document.createElement('span'); mark.className = 'mark'; drawMark(mark, f.path); meta.prepend(mark); }
   text.append(name, meta);
   b.append(thumb, text);
   b.onclick = () => (f.album ? showAlbum(f.album.key) : f.list ? openPlaylist(f.list) : f.isDir ? openFolder([...trail, { label: f.name, path: f.path }]) : playFrom(f));
@@ -754,9 +891,10 @@ function playFrom(f) {
 function step(delta, automatic = false) {
   if (!current) return;
   if (automatic && repeat === 'one') { video.currentTime = 0; video.play(); return; }
+  const go = (f) => { play(f); steppedOn = delta > 0; };
   if (delta < 0 && shuffle && history.length) return play(history.pop(), false);
   let target;
-  if (delta > 0 && upNext.length) return play(upNext.shift());
+  if (delta > 0 && upNext.length) return go(upNext.shift());
   if (shuffle && delta > 0 && queue.length > 1) {
     let unheard = queue.filter((f) => f !== current && !history.includes(f));
     if (!unheard.length && (repeat === 'all' || !automatic)) {
@@ -769,7 +907,15 @@ function step(delta, automatic = false) {
     if (repeat === 'all' || !automatic) i = (i + queue.length) % queue.length;
     target = queue[i];
   }
-  if (target) play(target);
+  if (target) go(target);
+}
+let steppedOn = false; // the current file was reached with next, or by itself
+/** Without internet, moving on goes to the next song that is saved on the phone. */
+function nextSaved() {
+  if (!steppedOn) return null;
+  if (shuffle) { const left = queue.filter((f) => f !== current && isSaved(f) && !history.includes(f)); return left[Math.floor(Math.random() * left.length)]; }
+  const i = queue.indexOf(current);
+  return [...queue.slice(i + 1), ...(repeat === 'all' ? queue.slice(0, i) : [])].find(isSaved);
 }
 
 // ---------- playback ----------
@@ -787,6 +933,7 @@ function showCurrent() {
   $('mini-name').textContent = $('now').textContent = titleOf(f);
   fillThumb($('mini-thumb'), cover, f.kind);
   fillThumb($('placeholder'), cover, 'audio');
+  showHeart();
   document.title = `${titleOf(f)} – Paata`;
   syncMini();
 }
@@ -803,6 +950,7 @@ function play(f, addToHistory = true) {
   current = f;
   $('shell').classList.remove('empty');
   playId++;
+  steppedOn = false;
   release();
   clearSubtitles();
   $('stage').dataset.kind = f.kind;
@@ -822,7 +970,8 @@ function play(f, addToHistory = true) {
 function start(at) {
   const q = $('quality').value;
   const streams = ['1080', '720', '480', '360'];
-  if (current.kind === 'audio' || current.path.startsWith('share:')) attempts = ['original'];
+  if (isSaved(current)) attempts = current.kind === 'video' && !current.path.startsWith('share:') ? ['original', '720', '480', '360'] : ['original'];
+  else if (current.kind === 'audio' || current.path.startsWith('share:')) attempts = ['original'];
   else if (q === 'original') attempts = ['original'];
   // Auto prefers TeraBox's converted stream: it plays formats Chromium cannot decode.
   else if (q === 'auto') attempts = ['720', '480', '360', 'original'];
@@ -835,6 +984,9 @@ async function explain(id) {
   say('Could not play this file. Checking why…');
   const { error } = await call('check', { path: item.path });
   if (id !== playId) return;
+  const next = error?.code === 'NETWORK' && nextSaved();
+  if (next) { toast('No internet. Playing saved files.'); play(next); steppedOn = true; return; }
+  if (error?.code === 'NETWORK' && isSaved(item)) return say('The copy on this phone could not be played. Remove it from this phone, then save it again.');
   if (!error) {
     const player = video.error ? `player: ${video.error.code} ${video.error.message}` : 'player: no error';
     const { value, error: failed } = await call('diagnose', { path: item.path, kind: item.kind });
@@ -1039,10 +1191,14 @@ window.goBack = () => {
   if (error) { show('all'); $('status').textContent = error.message; return; }
   sources = value.sources;
   playlists = value.playlists;
+  ({ favourites, recent } = value);
+  saved = new Map(value.saved.map((f) => [f.path, f]));
+  waiting = new Map(value.waiting.map((f) => [f.path, f]));
   signedInNow = value.signedIn;
   $('version').textContent = `You have Paata ${value.version}.`;
   $('host').replaceChildren(...value.hosts.map((h) => new Option(new URL(h).host, h)));
   show(sources.length ? 'all' : 'sources');
+  if (waiting.size) save([]);
   await tidyTags();
   refreshAll();
 })();

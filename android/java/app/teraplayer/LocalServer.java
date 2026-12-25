@@ -58,6 +58,7 @@ final class LocalServer {
     private final ServerSocket socket;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile TeraBox api;
+    private final Saver saver;
 
     LocalServer(Platform platform, String... hosts) throws IOException {
         this.platform = platform;
@@ -69,6 +70,7 @@ final class LocalServer {
         }
         prefix = "/" + token + "/";
         api = new TeraBox(platform, platform.get("host", hosts[0]));
+        saver = new Saver(platform, () -> api);
         System.setProperty("http.maxConnections", "8"); // kept open per host, one for each song being read
         InetAddress local = InetAddress.getByName("127.0.0.1");
         ServerSocket s;
@@ -84,6 +86,7 @@ final class LocalServer {
     String url() { return "http://127.0.0.1:" + socket.getLocalPort() + prefix; }
 
     void close() {
+        saver.close();
         try { socket.close(); } catch (IOException ignored) { }
         pool.shutdownNow();
     }
@@ -167,6 +170,8 @@ final class LocalServer {
             }
             switch (path) {
                 case "media":
+                    File copy = saver.copy(q.get("path"));
+                    if (copy != null) { local(copy, MIME.get(extension(q.get("path"))), range, out); return; }
                     upstream = box.media(q.get("path"), range);
                     break;
                 case "cover":
@@ -218,11 +223,19 @@ final class LocalServer {
                             .put("version", platform.version())
                             .put("sources", new JSONArray(platform.get("sources", "[]")))
                             .put("playlists", new JSONArray(platform.get("playlists", "[]")))
+                            .put("favourites", new JSONArray(platform.get("favourites", "[]")))
+                            .put("recent", new JSONArray(platform.get("recent", "[]")))
+                            .put("saved", new JSONArray(saver.saved()))
+                            .put("waiting", new JSONArray(saver.waiting()))
                             .put("signedIn", cookies != null && cookies.contains("ndus="));
                     break;
                 case "list": value = api.list(q.get("dir")); break;
-                case "sources": platform.put("sources", new JSONArray(q.get("list")).toString()); break;
-                case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
+                case "sources": case "playlists": case "favourites": case "recent":
+                    platform.put(name, new JSONArray(q.get("list")).toString());
+                    break;
+                case "save": if (saver.add(new JSONArray(q.get("list")))) pool.execute(saver::work); break;
+                case "unsave": saver.remove(new JSONArray(q.get("paths"))); break;
+                case "saving": value = saver.progress(); break;
                 case "tags": startTags(new JSONArray(q.get("list")), "1".equals(q.get("covers"))); break;
                 case "details": value = details(api, q.get("path"), Long.parseLong(q.get("size")), true); break;
                 case "tagged": value = tagged(); break;
@@ -449,6 +462,37 @@ final class LocalServer {
         try (InputStream body = in) {
             head(out, 200, MIME.get(extension(name)), null);
             copy(body, out);
+        }
+    }
+
+    private static final Pattern RANGE = Pattern.compile("bytes=(\\d+)-(\\d*)");
+
+    /** A file on the phone, or the part of it that was asked for. */
+    private static void local(File file, String type, String range, OutputStream out) throws IOException {
+        long size = file.length(), from = 0, to = size - 1;
+        Matcher m = RANGE.matcher(range == null ? "" : range);
+        boolean part = m.matches();
+        if (part) {
+            from = Long.parseLong(m.group(1));
+            if (!m.group(2).isEmpty()) to = Math.min(to, Long.parseLong(m.group(2)));
+            if (from > to) {
+                head(out, 416, type, "Content-Range: bytes */" + size + "\r\nContent-Length: 0\r\n");
+                out.flush();
+                return;
+            }
+        }
+        try (java.io.RandomAccessFile in = new java.io.RandomAccessFile(file, "r")) {
+            in.seek(from);
+            head(out, part ? 206 : 200, type, "Accept-Ranges: bytes\r\nContent-Length: " + (to - from + 1) + "\r\n"
+                    + (part ? "Content-Range: bytes " + from + "-" + to + "/" + size + "\r\n" : ""));
+            byte[] buf = new byte[65536];
+            for (long left = to - from + 1; left > 0; ) {
+                int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n < 0) break;
+                out.write(buf, 0, n);
+                left -= n;
+            }
+            out.flush();
         }
     }
 

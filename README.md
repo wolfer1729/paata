@@ -14,6 +14,8 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 
 - Tap the small player at the bottom for all the controls: speed, repeat, shuffle, quality, subtitles and full screen.
 - **Playlists**: tap ⋮ beside a song or video to add it to a playlist or play it next. Inside a playlist, ⋮ also moves or removes it. The ⋮ at the top adds everything shown.
+- **Favourites**: tap the heart in the player, or ⋮ beside a song or video. **Recently played** keeps the last 100 things you played for more than five seconds. Both are at the top of **Playlists**.
+- **Without internet**: choose **Save on this phone** in the ⋮ menu of a song or video, or in the ⋮ at the top for a whole album, artist, folder or playlist. **Playlists > Saved files** lists the copies and shows how saving goes. It continues with the screen off, and after a lost connection it goes on where it stopped. Copies stay when you sign out or remove a source, but uninstalling Paata deletes them. Subtitle files are not saved.
 - **All media** lists everything from all your links, subfolders included. Tap **Music**, **Videos** or **Pictures** to see one kind. **Folders** shows the same links as folders.
 - **Music** groups songs by album or movie, by artist, or by language, from the details inside each MP3, FLAC or M4A file. Songs that name no album are grouped by folder. All names are read first, then one cover for each album.
 - Files rarely say their language, so Paata goes by the letters and words in names and folders. When a song that gives no clue starts playing, Paata asks for its language. To correct one, use **Set language** in the ⋮ menu of a song, album, artist or folder.
