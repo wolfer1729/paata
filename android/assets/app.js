@@ -398,14 +398,39 @@ function groups(by = groupBy) {
   return all;
 }
 function chooseLanguage(files) {
-  const now = files.length === 1 && languageOf(files[0]);
-  menu(files.length === 1 ? `Language of ${titleOf(files[0])}` : `Language of these ${files.length} songs`, LANGUAGES.map(([name]) => [name, () => {
+  const now = files.length === 1 && languageOf(files[0]), last = localStorage.getItem('lastLanguage');
+  const names = [...LANGUAGES.map((l) => l[0]), 'Other'].sort((a, b) => (b === last) - (a === last)); // the last choice first
+  menu(files.length === 1 ? `Language of ${titleOf(files[0])}` : `Language of these ${files.length} songs`, names.map((name) => [name, () => {
     for (const f of files) langs[f.path] = name;
     localStorage.setItem('langs', JSON.stringify(langs));
-    toast(`Moved to ${name}`);
+    localStorage.setItem('lastLanguage', name);
+    updateAlbumInfo();
+    toast(`Language set to ${name}`);
     render();
   }, name === now]));
 }
+let askedFor = 0; // the playId already dealt with
+/** Asks for the language of the song that has started, if nothing tells it and the user can see the question. */
+window.askLanguage = async () => {
+  const f = current, id = playId;
+  if (f?.kind !== 'audio' || askedFor === id || video.paused || video.readyState < 3) return;
+  if (window.Android?.inFront && !Android.inFront()) return; // asked when the app is opened again
+  if ($('menu').open) return; // asked when it closes
+  if (tags[f.path]?.v !== 2) { // not read yet, or from a folder that is not a source
+    askedFor = id;
+    const { value } = await call('details', { path: f.path, size: f.size });
+    if (!value) return;
+    keepTag({ ...value, path: f.path, size: f.size });
+    tagsChanged(true);
+    if (id !== playId) return;
+    askedFor = 0;
+    return askLanguage();
+  }
+  askedFor = id;
+  if (languageOf(f) === UNKNOWN_LANGUAGE) chooseLanguage([f]);
+};
+video.addEventListener('playing', () => askLanguage());
+$('menu').addEventListener('close', () => askLanguage());
 $('groups').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;

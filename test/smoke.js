@@ -134,7 +134,8 @@ async function run(url) {
     console.log('ok  ', label, 'fits small screens and large text');
   };
 
-  await js(`window.calls = []; window.Android = { keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
+  const quiet = async () => { await until('page loaded', `document.readyState === 'complete' && typeof askLanguage === 'function'`); await js(`window.Android = { inFront: () => false, keepScreenOn() {}, nowPlaying() {}, stopped() {} }; 0`); };
+  await js(`window.calls = []; window.Android = { inFront: () => Boolean(window.front), keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
 
   await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
   await js(`document.getElementById('links').value = 'https://www.1024terabox.com/s/1songsAAAA https://terabox.app/wap/share/filelist?surl=filmsBBBB hello/world'; document.querySelector('#add-form button').click()`);
@@ -195,6 +196,24 @@ async function run(url) {
   await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
   assert.equal(seen.expired, 1);
   await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true && calls.at(-1)[5] === 'Road Movie' && calls.at(-1)[6].length === 40`);
+  await js(`window.ask = () => document.getElementById('menu').open && document.getElementById('menu-title').textContent; 0`);
+  await wait(300);
+  assert.equal(await js(`ask()`), false, 'known language, or app not on screen: no question');
+  await js(`window.savedLangs = localStorage.langs; langs = {}; updateAlbumInfo(); front = true; askLanguage()`);
+  await until('asks the language of a playing song when the app is on screen', `ask() === 'Language of one.mp3' && !video.paused`);
+  assert.equal(await js(`document.querySelector('#menu-items button').textContent`), 'Telugu', 'last choice comes first');
+  await shot('ask'); await fits('Language question');
+  await js(`document.getElementById('menu').close(); askLanguage()`); await wait(300);
+  assert.equal(await js(`ask()`), false, 'asks once each time a song is played');
+  await js(`play(current)`);
+  await until('asks again the next time it is played', `ask() === 'Language of one.mp3'`);
+  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Tamil').click(); 0`);
+  await js(`play(library.songsAAAA.find((f) => f.name === 'two.mp3'))`);
+  await until('plays another song of that album', `current.name === 'two.mp3' && video.currentTime > 0.5`);
+  assert.equal(await js(`ask()`), false, 'the album has a language now');
+  assert.equal(await js(`languageOf(current)`), 'Tamil');
+  await js(`front = false; play(library.songsAAAA.find((f) => f.name === 'one.mp3'))`);
+  await until('goes back to the first song', `current.name === 'one.mp3' && video.currentTime > 0.5`);
   await shot('all');
   await js(`document.getElementById('mini-open').click()`);
   await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
@@ -222,6 +241,7 @@ async function run(url) {
   await until('back closes the player', `goBack() && !document.getElementById('stage').classList.contains('open')`);
 
   win.webContents.reload();
+  await quiet();
   await until('remembers sources and library', `sources.length === 4 && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
   await click('two.mp3');
   await until('resumes where it stopped', `video.currentTime > 24`);
@@ -293,7 +313,7 @@ async function run(url) {
   assert.ok(seen.segments > 0);
   await js(`document.getElementById('next').click()`);
   await until('falls back to the original file', `current.name === 'Ep 10.mp4' && !hls && video.currentTime > 0.3`);
-  await js(`window.calls = []; window.Android = { keepScreenOn() {}, nowPlaying() {}, stopped: () => calls.push('stopped') }; 0`);
+  await js(`window.calls = []; window.Android = { inFront: () => false, keepScreenOn() {}, nowPlaying() {}, stopped: () => calls.push('stopped') }; 0`);
   await click('pic.png');
   await until('shows a picture', `document.getElementById('image').naturalWidth > 0 && calls.at(-1) === 'stopped'`);
 
@@ -322,6 +342,7 @@ async function run(url) {
   await js(`addTo(playlists[0], Array.from({ length: 2000 }, (_, i) => ({ path: 'share:x:/long folder name/' + i, name: 'n' + i, kind: 'audio' })))`);
   await wait(500);
   win.webContents.reload();
+  await quiet();
   await until('saves playlists, even long ones', `playlists[0]?.name === 'Drive' && playlists[0].files.length === 2001`);
   await tab('playlists'); await click('Drive');
   await options(); await pick('Delete'); await pick('Delete playlist');

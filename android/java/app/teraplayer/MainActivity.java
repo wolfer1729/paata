@@ -48,6 +48,7 @@ public final class MainActivity extends Activity implements Platform {
     private LocalServer mine;
     private PlaybackService.Controls controls;
     private PlayerWebView web;
+    private volatile boolean inFront;
     private String userAgent;
     private SharedPreferences prefs;
     private View fullScreen;
@@ -89,6 +90,8 @@ public final class MainActivity extends Activity implements Platform {
                 t.speed = (float) speed;
                 runOnUiThread(() -> updatePlayback(t));
             }
+            /** The page itself cannot tell, because it is kept "visible" to go on playing. */
+            @JavascriptInterface public boolean inFront() { return inFront; }
             @JavascriptInterface public void stopped() {
                 runOnUiThread(() -> stopService(new Intent(MainActivity.this, PlaybackService.class)));
             }
@@ -133,6 +136,17 @@ public final class MainActivity extends Activity implements Platform {
         if (server == mine && mine != null && isFinishing()) { server.close(); server = null; }
         web.destroy();
         super.onDestroy();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        inFront = true;
+        web.evaluateJavascript("window.askLanguage && askLanguage()", null);
+    }
+
+    @Override protected void onPause() {
+        inFront = false;
+        super.onPause();
     }
 
     @Override protected void onStop() {
