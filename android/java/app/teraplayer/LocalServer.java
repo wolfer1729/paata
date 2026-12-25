@@ -17,8 +17,12 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -65,6 +69,7 @@ final class LocalServer {
         }
         prefix = "/" + token + "/";
         api = new TeraBox(platform, platform.get("host", hosts[0]));
+        System.setProperty("http.maxConnections", "8"); // kept open per host, one for each song being read
         InetAddress local = InetAddress.getByName("127.0.0.1");
         ServerSocket s;
         try {
@@ -218,7 +223,9 @@ final class LocalServer {
                 case "list": value = api.list(q.get("dir")); break;
                 case "sources": platform.put("sources", new JSONArray(q.get("list")).toString()); break;
                 case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
-                case "tags": value = tags(q.get("path"), Long.parseLong(q.get("size"))); break;
+                case "tags": startTags(new JSONArray(q.get("list")), "1".equals(q.get("covers"))); break;
+                case "details": value = details(api, q.get("path"), Long.parseLong(q.get("size")), true); break;
+                case "tagged": value = tagged(); break;
                 case "covers": keepCovers(new JSONArray(q.get("keep"))); break;
                 case "update": value = update(); break;
                 case "install": install(q.get("version")); break;
@@ -291,8 +298,85 @@ final class LocalServer {
 
     // ---------- song details ----------
 
-    private JSONObject tags(String path, long size) throws Exception {
-        Tags t = api.tags(path, size);
+    /** Songs being read in the background; the page collects the results as they come. */
+    private final class TagJob {
+        final Deque<JSONObject> todo = new ArrayDeque<>();
+        final List<JSONObject> done = new ArrayList<>();
+        final TeraBox box = api;
+        int left, failures;
+        boolean covers;
+
+        /** The next song. Links are fetched for many songs ahead, by whoever finds theirs missing. */
+        private JSONObject next() {
+            synchronized (this) { return todo.poll(); }
+        }
+
+        private void prepare(JSONObject song) throws Exception {
+            synchronized (box) { // one at a time, so the others find their links ready
+                String path = song.getString("path");
+                if (ready.contains(path)) return;
+                List<String> batch = new ArrayList<>();
+                batch.add(path);
+                synchronized (this) {
+                    for (JSONObject s : todo) { if (batch.size() >= 50) break; batch.add(s.getString("path")); }
+                }
+                ready.addAll(batch);
+                box.prepare(batch);
+            }
+        }
+        private final Set<String> ready = new HashSet<>();
+
+        void work() {
+            for (JSONObject song; job == this && (song = next()) != null; ) {
+                JSONObject result = new JSONObject();
+                try {
+                    prepare(song);
+                    result = details(box, song.getString("path"), song.getLong("size"), covers);
+                    synchronized (this) { failures = 0; }
+                } catch (Exception e) {
+                    String code = e instanceof TeraBox.ApiException ? ((TeraBox.ApiException) e).code : "";
+                    synchronized (this) {
+                        // Signed out, checked or offline: asking for hundreds more would not help.
+                        if (code.equals("LOGIN") || code.equals("VERIFY") || ++failures > 20) { left -= todo.size(); todo.clear(); }
+                        else if (!song.has("again")) { // often works a moment later
+                            try { todo.add(song.put("again", true)); } catch (org.json.JSONException never) { throw new AssertionError(never); }
+                            continue;
+                        }
+                    }
+                }
+                try {
+                    result.put("path", song.getString("path")).put("size", song.getLong("size"));
+                } catch (org.json.JSONException e) {
+                    throw new AssertionError(e);
+                }
+                synchronized (this) { left--; done.add(result); }
+            }
+        }
+    }
+    private volatile TagJob job;
+
+    private void startTags(JSONArray list, boolean covers) throws Exception {
+        TagJob j = new TagJob();
+        j.covers = covers;
+        for (int i = 0; i < list.length(); i++) j.todo.add(list.getJSONObject(i));
+        j.left = list.length();
+        job = j;
+        for (int i = 0; i < (covers ? 3 : 8); i++) pool.execute(j::work);
+    }
+
+    private JSONObject tagged() throws Exception {
+        TagJob j = job;
+        JSONArray done = new JSONArray();
+        if (j == null) return new JSONObject().put("done", done).put("left", 0);
+        synchronized (j) {
+            for (JSONObject o : j.done) done.put(o);
+            j.done.clear();
+            return new JSONObject().put("done", done).put("left", j.left);
+        }
+    }
+
+    private JSONObject details(TeraBox box, String path, long size, boolean withCover) throws Exception {
+        Tags t = box.tags(path, size, withCover);
         String id = "";
         byte[] picture = t.cover == null ? null : platform.shrink(t.cover);
         if (picture != null) {
@@ -306,7 +390,8 @@ final class LocalServer {
                 if (!part.renameTo(file)) part.delete();
             }
         }
-        return new JSONObject().put("title", t.title).put("album", t.album).put("artist", t.artist).put("track", t.track).put("cover", id);
+        return new JSONObject().put("title", t.title).put("album", t.album).put("artist", t.artist).put("track", t.track).put("cover", id)
+                .put("language", t.language).put("genre", t.genre).put("pic", t.coverSize);
     }
 
     private void keepCovers(JSONArray keep) {
@@ -320,7 +405,7 @@ final class LocalServer {
         File file = id != null && id.matches("[0-9a-f]{40}") ? new File(platform.covers(), id) : null;
         if (file == null || !file.exists()) { send(out, 404, "text/plain", "Not found"); return; }
         try (InputStream in = new FileInputStream(file)) {
-            head(out, 200, "image/jpeg", "Content-Length: " + file.length() + "\r\n");
+            head(out, 200, "image/jpeg", "Content-Length: " + file.length() + "\r\nCache-Control: max-age=31536000, immutable\r\n"); // named by its content
             copy(in, out);
         }
     }
@@ -386,7 +471,7 @@ final class LocalServer {
     }
 
     private static void head(OutputStream out, int status, String type, String extra) throws IOException {
-        out.write(("HTTP/1.1 " + status + " -\r\nConnection: close\r\nCache-Control: no-store\r\n"
+        out.write(("HTTP/1.1 " + status + " -\r\nConnection: close\r\n" + (extra != null && extra.contains("Cache-Control") ? "" : "Cache-Control: no-store\r\n")
                 + "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n"
                 + (type == null ? "" : "Content-Type: " + type + "\r\n") + (extra == null ? "" : extra) + "\r\n").getBytes("UTF-8"));
     }

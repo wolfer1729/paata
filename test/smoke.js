@@ -59,8 +59,8 @@ const server = http.createServer((req, res) => {
       return json(list ? { errno: 0, list } : { errno: -9 });
     }
     if (url.pathname === '/api/filemetas') {
-      const [p] = JSON.parse(form.get('target'));
-      return json({ errno: 0, info: [{ fs_id: 1, dlink: `http://${req.headers.host}/dl?p=${encodeURIComponent(p)}&n=${Math.random()}` }] });
+      seen.metas = (seen.metas || 0) + 1;
+      return json({ errno: 0, info: JSON.parse(form.get('target')).map((p) => ({ path: p, fs_id: 1, dlink: dlink(p) })) });
     }
     if (url.pathname === '/api/streaming') {
       // Only Ep 2 has a converted stream, and only at 480p.
@@ -80,7 +80,8 @@ const server = http.createServer((req, res) => {
       const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
       if (!m) { res.setHeader('Content-Length', data.length); return res.end(data); }
       seen.ranges++;
-      const end = m[2] ? Number(m[2]) : data.length - 1;
+      const end = Math.min(m[2] ? Number(m[2]) : Infinity, data.length - 1);
+      seen.bytes += end - m[1] + 1;
       res.writeHead(206, { 'Content-Range': `bytes ${m[1]}-${end}/${data.length}`, 'Content-Length': end - m[1] + 1 });
       return res.end(data.subarray(Number(m[1]), end + 1));
     }
@@ -163,11 +164,28 @@ async function run(url) {
   await js(`library.songsAAAA[0].name = was; render(); document.querySelector('[data-type=video]').click()`);
   await until('shows only videos', `${names} === 'Film.mp4'`);
   await js(`document.querySelector('[data-type=""]').click()`);
-  await until('reads song details', `!reading && Object.keys(tags).length === 2`);
+  await until('reads song details', `!reading && Object.keys(tags).length === 2 && !readingTags`);
   await tab('albums');
   await until('groups songs by movie, ignoring site names and soundtrack endings', `${names} === 'Road Movie' && document.querySelector('#files .meta').textContent === '2 songs'`);
   await until('shows the album cover', `document.querySelector('#files .thumb img')?.naturalWidth > 0 && !document.querySelector('#files .thumb svg')`);
   await shot('albums'); await fits('Albums');
+  const by = (name) => js(`document.querySelector('[data-by=${name}]').click()`);
+  await by('artist');
+  await until('groups songs without a singer', `${names} === 'Unknown artist'`);
+  await js(`window.was = tags; tags = structuredClone(tags); const [a, b] = Object.values(tags); a.artist = 'Asha, Balu'; b.artist = 'Balu feat. Chitra'; render()`);
+  await until('lists a duet under both singers', `${names} === 'Asha|Balu|Chitra' && [...document.querySelectorAll('#files .meta')].map((m) => m.textContent).join() === '1 song,2 songs,1 song'`);
+  await shot('artists'); await fits('Artists');
+  await js(`tags = was; 0`);
+  await by('language');
+  await until('groups songs of unknown language', `${names} === 'Language not known'`);
+  await click('Language not known');
+  await js(`document.getElementById('more').click()`); await fits('Languages');
+  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Set language of all…').click()`);
+  await js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === 'Telugu').click()`);
+  await js(`showAlbum('')`);
+  await until('remembers a chosen language', `${names} === 'Telugu' && Object.keys(JSON.parse(localStorage.langs)).length === 2`);
+  assert.deepEqual(await js(`[languageIn('పాట', ''), languageIn('Best Hindi hits', ''), languageIn('x', 'tam'), languageIn('Song', 'eng')]`), ['Telugu', 'Hindi', 'Tamil', '']);
+  await by('album');
   await click('Road Movie');
   await until('album lists songs in track order', `${names} === 'two.mp3|one.mp3' && document.getElementById('title').textContent === 'Road Movie'`);
   await shot('album'); await fits('Album');
@@ -215,11 +233,27 @@ async function run(url) {
 
   await tab('folders');
   await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
-  for (const ext of ['mp3', 'flac', 'm4a']) {
-    const { value } = await js(`call('tags', { path: '/tagged.${ext}', size: ${fs.statSync(path.join(MEDIA, 'tagged.' + ext)).size} })`);
-    assert.deepEqual([value.title, value.album, value.artist, parseInt(value.track, 10)], ['పాట Song', 'Movie', 'Singer', 7], ext);
-    assert.match(value.cover, /^[0-9a-f]{40}$/, `${ext} cover`);
+  const read = async (list, covers = 1) => {
+    await js(`call('tags', { list: ${JSON.stringify(JSON.stringify(list))}, covers: ${covers} })`);
+    for (const done = []; ; await wait(50)) {
+      const { value } = await js(`call('tagged')`);
+      done.push(...value.done);
+      if (!value.left) return done;
+    }
+  };
+  const songs = ['mp3', 'flac', 'm4a'].map((ext) => ({ path: `/${ext}/tagged.${ext}`, size: fs.statSync(path.join(MEDIA, 'tagged.' + ext)).size }));
+  for (const t of await read(songs)) {
+    assert.deepEqual([t.title, t.album, t.artist, parseInt(t.track, 10)], ['పాట Song', 'Movie', 'Singer', 7], t.path);
+    assert.match(t.cover, /^[0-9a-f]{40}$/, `${t.path} cover`);
   }
+  seen.metas = 0;
+  const many = await read(Array.from({ length: 120 }, (_, i) => ({ ...songs[0], path: `/mp3/${i}/../tagged.mp3` })).concat(songs));
+  assert.equal(many.length, 123);
+  assert.ok(many.every((t) => t.title === 'పాట Song' && t.cover.length === 40), 'every song read');
+  assert.ok(seen.metas <= 4, `links are asked for in batches, not ${seen.metas} times`);
+  seen.bytes = 0;
+  for (const t of await read(songs, 0)) assert.deepEqual([t.title, t.album, t.cover, t.pic > 1000], ['పాట Song', 'Movie', '', true], t.path);
+  assert.ok(seen.bytes <= 60000, `names need little data, not ${seen.bytes} bytes`);
   console.log('ok   reads details and covers from MP3, FLAC and M4A');
   await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
   await until('offers upload in an own folder', `!document.getElementById('upload').hidden`);

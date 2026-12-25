@@ -96,11 +96,17 @@ final class TeraBox {
             }
             String next = c.getHeaderField("Location");
             if (status < 300 || status >= 400 || next == null) return c;
-            c.disconnect();
+            finish(c);
             url = new URL(u, next).toString();
             form = null;
         }
         throw new ApiException("API", "TeraBox redirected too many times.");
+    }
+
+    /** Reads what little is left, so the connection can be used again: opening one takes longer than the answer. */
+    private static void finish(HttpURLConnection c) throws IOException {
+        InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
+        if (in != null) readText(in);
     }
 
     static String readText(InputStream in) throws IOException {
@@ -122,12 +128,11 @@ final class TeraBox {
 
     private String text(String path, String query, String form) throws IOException {
         HttpURLConnection c = open(host + path + "?" + APP + query, form, null);
-        try {
-            if (c.getResponseCode() != 200) throw new ApiException("API", "TeraBox answered with HTTP " + c.getResponseCode() + ".");
-            return readText(c.getInputStream());
-        } finally {
+        if (c.getResponseCode() != 200) {
             c.disconnect();
+            throw new ApiException("API", "TeraBox answered with HTTP " + c.getResponseCode() + ".");
         }
+        return readText(c.getInputStream()); // read to the end, so the connection can be used again
     }
 
     private JSONObject json(String path, String query, String form) throws IOException {
@@ -281,29 +286,51 @@ final class TeraBox {
         return open(link(path, true), null, range);
     }
 
-    /** Song details inside a file. */
-    Tags tags(String path, long size) throws IOException, JSONException {
+    /** Fetches the links of many of the account's own files in one go. */
+    void prepare(List<String> paths) throws IOException, JSONException {
+        JSONArray target = new JSONArray();
+        for (String p : paths) {
+            Link cached = links.get(p);
+            if (!p.startsWith(SHARE) && (cached == null || cached.expires < System.currentTimeMillis())) target.put(p);
+        }
+        if (target.length() == 0) return;
+        JSONObject meta = json("/api/filemetas", "", "dlink=1&target=" + enc(target.toString()));
+        JSONArray found = meta.optJSONArray("info");
+        if (found == null) found = meta.optJSONArray("list");
+        for (int i = 0; found != null && i < found.length(); i++) {
+            String path = found.getJSONObject(i).optString("path"), url = found.getJSONObject(i).optString("dlink");
+            if (!path.isEmpty() && !url.isEmpty()) links.put(path, new Link(url));
+        }
+    }
+
+    /**
+     * Song details inside a file. Asks for exactly the parts needed, because
+     * TeraBox holds downloads back for a while once it has sent a few megabytes.
+     */
+    Tags tags(String path, long size, boolean wantCover) throws IOException {
+        String[] direct = {null}; // where the link leads, to go there at once for a second part
         return Tags.read((at, count) -> {
+            String range = "bytes=" + at + "-" + (at + count - 1);
             HttpURLConnection c;
             try {
-                c = media(path, "bytes=" + at + "-" + (at + count - 1));
+                c = direct[0] == null ? media(path, range) : open(direct[0], null, range);
             } catch (JSONException e) {
                 throw new ApiException("API", "TeraBox sent an unexpected reply.");
             }
-            try {
-                int status = c.getResponseCode();
-                if (status == 416) return new byte[0];
-                if (status != 206 && (status != 200 || at > 0)) throw new ApiException("API", "TeraBox answered with HTTP " + status + ".");
-                byte[] out = new byte[count];
-                int n = 0;
-                try (InputStream in = c.getInputStream()) {
-                    for (int r; n < count && (r = in.read(out, n, count - n)) > 0; ) n += r;
-                }
-                return Arrays.copyOf(out, n);
-            } finally {
+            int status = c.getResponseCode();
+            if (status != 206 && (status != 200 || at > 0)) {
                 c.disconnect();
+                if (status == 416) return new byte[0];
+                throw new ApiException("API", "TeraBox answered with HTTP " + status + ".");
             }
-        }, size);
+            direct[0] = c.getURL().toString();
+            byte[] out = new byte[count];
+            int n = 0;
+            InputStream in = c.getInputStream();
+            for (int r; n < count && (r = in.read(out, n, count - n)) > 0; ) n += r;
+            if (n < count || in.read() < 0) in.close(); else c.disconnect(); // the whole file came instead
+            return Arrays.copyOf(out, n);
+        }, size, wantCover);
     }
 
     /** Converted HLS playlist; throws NOSTREAM when there is none at this quality. */

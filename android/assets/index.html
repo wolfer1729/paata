@@ -51,14 +51,19 @@
       <label id="search"><svg><use href="#i-search"/></svg><input id="filter" type="search" placeholder="Search" aria-label="Search"></label>
       <button id="sort-go" class="icon" aria-label="Sort"><svg><use href="#i-sort"/></svg></button>
       <select id="sort" hidden>
-        <option value="name">Name</option><option value="newest">Newest first</option><option value="largest">Largest first</option>
+        <option value="name">Name</option><option value="artist">Artist</option><option value="album">Album</option><option value="newest">Newest first</option><option value="largest">Largest first</option>
       </select>
     </div>
-    <div id="types" role="group" aria-label="Kind of media">
+    <div id="types" class="chips" role="group" aria-label="Kind of media">
       <button data-type="">All</button>
       <button data-type="audio">Music</button>
       <button data-type="video">Videos</button>
       <button data-type="image">Pictures</button>
+    </div>
+    <div id="groups" class="chips" role="group" aria-label="Group songs by">
+      <button data-by="album">Albums</button>
+      <button data-by="artist">Artists</button>
+      <button data-by="language">Languages</button>
     </div>
     <div id="scroll">
       <div id="album-head" hidden><span class="thumb" id="album-cover"></span><p id="album-info"></p></div>
@@ -121,7 +126,7 @@
 
   <nav id="tabs" aria-label="Sections">
     <button data-view="all"><svg><use href="#i-audio"/></svg>All media</button>
-    <button data-view="albums"><svg><use href="#i-album"/></svg>Albums</button>
+    <button data-view="albums"><svg><use href="#i-album"/></svg>Music</button>
     <button data-view="folders"><svg><use href="#i-folder"/></svg>Folders</button>
     <button data-view="playlists"><svg><use href="#i-list"/></svg>Playlists</button>
     <button data-view="sources"><svg><use href="#i-link"/></svg>Sources</button>
