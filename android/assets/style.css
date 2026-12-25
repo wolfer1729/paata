@@ -27,6 +27,7 @@ input, textarea { user-select: text; border: 0; border-radius: 12px; background:
 #title { flex: 1; min-width: 0; font-size: 1.5rem; line-height: 1.25; font-weight: 700; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #media-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #tools { display: flex; align-items: center; gap: 4px; padding: 4px 4px 8px var(--pad); }
+#tools:has(#sort-go[hidden]) { padding-right: var(--pad); }
 #search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding-left: 14px; border-radius: 24px; background: var(--raised); color: var(--dim); }
 #search:focus-within { outline: 2px solid var(--accent); }
 #search svg { width: 20px; height: 20px; }
@@ -145,3 +146,17 @@ input, textarea { user-select: text; border: 0; border-radius: 12px; background:
 #menu #menu-cancel { justify-content: center; color: var(--dim); }
 #toast { position: fixed; z-index: 2; left: 16px; right: 16px; bottom: 150px; width: fit-content; max-width: calc(100% - 32px); margin: 0 auto; padding: 12px 18px; border-radius: 12px; background: var(--text); color: var(--bg); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---- albums ---- */
+#files.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 40vw), 1fr)); gap: 16px 14px; padding: 4px var(--pad) 0; }
+#files.grid li { padding: 0; align-items: stretch; content-visibility: visible; }
+#files.grid .file { flex-direction: column; align-items: stretch; gap: 8px; padding: 0; }
+#files.grid .file > :last-child { flex: none; }
+#files.grid .thumb, #album-cover { width: 100%; height: auto; aspect-ratio: 1; border-radius: 14px; }
+#files.grid .thumb img, #album-cover img, #placeholder img, #mini-thumb img { position: static; width: 100%; height: 100%; object-fit: cover; }
+#files.grid .thumb svg, #album-cover svg { width: 40%; height: 40%; stroke-width: 1.2; }
+#album-head { display: grid; justify-items: center; gap: 10px; padding: 0 var(--pad) 16px; }
+#album-cover { width: min(220px, 60vw, 45vh); }
+#album-info { color: var(--dim); text-align: center; }
+#placeholder { overflow: hidden; }
+#placeholder > * { grid-area: 1 / 1; }

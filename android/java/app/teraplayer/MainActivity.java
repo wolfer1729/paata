@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,6 +18,8 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import org.json.JSONObject;
@@ -58,9 +62,11 @@ public final class MainActivity extends Activity implements Platform {
                 });
             }
             /** Called whenever the loaded track, its state or its position jumps. */
-            @JavascriptInterface public void nowPlaying(String title, boolean playing, double position, double duration, double speed) {
+            @JavascriptInterface public void nowPlaying(String title, boolean playing, double position, double duration, double speed, String album, String cover) {
                 PlaybackService.Track t = new PlaybackService.Track();
                 t.title = title;
+                t.album = album;
+                t.cover = cover.matches("[0-9a-f]{40}") ? new File(covers(), cover).getPath() : "";
                 t.playing = playing;
                 t.position = (long) (position * 1000);
                 t.duration = (long) (duration * 1000);
@@ -174,6 +180,26 @@ public final class MainActivity extends Activity implements Platform {
     @Override public String get(String key, String fallback) { return prefs.getString(key, fallback); }
     @Override public void put(String key, String value) { prefs.edit().putString(key, value).apply(); }
     @Override public String userAgent() { return userAgent; }
+    @Override public File covers() {
+        File dir = new File(getFilesDir(), "covers");
+        dir.mkdirs();
+        return dir;
+    }
+    @Override public byte[] shrink(byte[] picture) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(picture, 0, picture.length, o);
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = 1;
+        while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize >= 1200) o.inSampleSize *= 2;
+        Bitmap b = BitmapFactory.decodeByteArray(picture, 0, picture.length, o);
+        if (b == null) return null;
+        float scale = Math.min(1, 600f / Math.max(b.getWidth(), b.getHeight()));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * scale)), Math.max(1, Math.round(b.getHeight() * scale)), true)
+                .compress(Bitmap.CompressFormat.JPEG, 85, out);
+        return out.toByteArray();
+    }
     @Override public void verify(String url) {
         runOnUiThread(() -> startActivityForResult(
                 new Intent(this, LoginActivity.class).putExtra("url", url), VERIFY));

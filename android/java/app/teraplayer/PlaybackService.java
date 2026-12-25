@@ -9,6 +9,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -25,7 +27,7 @@ public final class PlaybackService extends Service {
     interface Controls { void run(String javascript); }
 
     static final class Track {
-        String title = "";
+        String title = "", album = "", cover = "";
         boolean playing;
         long position, duration;
         float speed = 1;
@@ -37,6 +39,8 @@ public final class PlaybackService extends Service {
 
     private static final String CHANNEL = "playback";
     private MediaSession session;
+    private String shown = "";
+    private Bitmap art; // the cover in shown
     private PowerManager.WakeLock cpu;
     private WifiManager.WifiLock wifi;
 
@@ -86,8 +90,15 @@ public final class PlaybackService extends Service {
 
     void refresh() {
         Track t = track;
+        if (!t.cover.equals(shown)) {
+            shown = t.cover;
+            art = shown.isEmpty() ? null : BitmapFactory.decodeFile(shown);
+        }
         session.setMetadata(new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, t.album) // the line phones show under the title
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, t.album)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, t.duration > 0 ? t.duration : -1).build());
         session.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
@@ -98,6 +109,8 @@ public final class PlaybackService extends Service {
         startForeground(1, new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(getResources().getIdentifier("icon_status", "drawable", getPackageName()))
                 .setContentTitle(t.title)
+                .setContentText(t.album)
+                .setLargeIcon(art)
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
                 .setDeleteIntent(press("close"))
                 .setVisibility(Notification.VISIBILITY_PUBLIC)

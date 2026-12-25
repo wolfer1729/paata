@@ -28,11 +28,14 @@ const progress = {};   // source id -> { busy, error }
 let signedInNow = false;
 let playlists = [];    // [{ name, files }]
 let openList = null;   // the playlist being shown
+let openAlbum = '';    // key of the album being shown
+let tags = {};         // audio file path -> { size, title, album, artist, track, cover }, kept between visits
 let trail = [];        // open folders, outermost first: [{ label, path }]
 let entries = [];      // files in the open folder
 let shown = [];        // after search and sort
 let loadId = 0;        // ignores replies for folders already left
 try { library = JSON.parse(localStorage.getItem('library')) || {}; } catch {}
+try { tags = JSON.parse(localStorage.getItem('tags')) || {}; } catch {}
 
 let upNext = [];       // chosen with Play next; these are in the queue too
 let queue = [];        // what next/previous walks through
@@ -107,6 +110,7 @@ function show(name) {
   if (name === 'sources') { setTitle('Sources'); drawSources(); }
   else if (name === 'folders') openFolder([]);
   else if (name === 'playlists') openPlaylist(null);
+  else if (name === 'albums') showAlbum('');
   else { setTitle('All media'); render(); }
 }
 function setTitle(text, inside = false) {
@@ -139,6 +143,7 @@ $('add-form').onsubmit = async (e) => {
   await saveSources();
   drawSources();
   for (const x of added) await scan(x);
+  readTags();
 };
 
 /** Walks every folder of a source, showing files as they are found. */
@@ -170,7 +175,7 @@ async function scan(source) {
   drawSources();
   if (view === 'all') render();
 }
-async function refreshAll() { for (const x of [...sources]) await scan(x); }
+async function refreshAll() { for (const x of [...sources]) await scan(x); readTags(); }
 $('refresh').onclick = () => { toast('Looking for new files…'); refreshAll(); };
 
 function drawSources() {
@@ -232,7 +237,7 @@ $('add-folder').onclick = () => {
   sources.push(x);
   saveSources();
   show('all');
-  scan(x);
+  scan(x).then(readTags);
 };
 
 // ---------- optional sign-in ----------
@@ -275,6 +280,99 @@ async function openFolder(to) {
   entries = value.map((f) => ({ ...f, kind: kindOf(f) }));
   render();
 }
+// ---------- albums, from the details inside each song ----------
+const allAudio = () => [...new Map(sources.flatMap((x) => library[x.id] || []).filter((f) => f.kind === 'audio').map((f) => [f.path, f])).values()];
+/** Music sites often add their address to titles and albums. */
+function clean(text) {
+  const site = /[\s\-–|~:_([{]*\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:com|co\.in|co|in|info|net|org|me|fm|mobi|io|cc|pro|biz|online|site|live|xyz|ws|pk|guru|link|club)\b\/?[\s)\]}]*/gi;
+  return text.replace(site, ' ').replace(/\s+/g, ' ').trim() || text;
+}
+function cleanAlbum(text) {
+  const name = clean(text);
+  return name.replace(/[\s\-–:]*[([]?\s*(?:(?:the )?original (?:motion picture |movie |film )?(?:soundtrack|score)|motion picture soundtrack|\bOST)\s*[)\]]?\s*$/i, '').trim() || name;
+}
+const titleOf = (f) => tags[f.path]?.title || f.name;
+/** The album named in the file, or else the folder it is in. */
+function albumOf(f) {
+  const named = tags[f.path]?.album;
+  if (named) return named;
+  const folder = (f.folder || '').replace(/^share:[^:]*:/, '').split('/').pop();
+  return folder || sources.find((x) => x.id === f.source)?.name || 'Other songs';
+}
+function albums() {
+  const all = new Map();
+  for (const f of allAudio()) {
+    const name = albumOf(f), key = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') || name;
+    if (!all.has(key)) all.set(key, { key, name, files: [], cover: '', artists: new Set() });
+    const a = all.get(key), t = tags[f.path];
+    a.files.push(f);
+    a.cover ||= t?.cover || '';
+    if (t?.artist) a.artists.add(t.artist);
+  }
+  return all;
+}
+const coverOf = (f) => tags[f.path]?.cover;
+/** A cover picture on top of an icon, which stays if the picture cannot load. */
+function fillThumb(box, cover, name) {
+  box.replaceChildren(icon(name));
+  if (!cover) return;
+  const img = new Image();
+  img.alt = '';
+  img.loading = 'lazy';
+  img.onload = () => box.firstChild.remove();
+  img.onerror = () => img.remove();
+  img.src = cover;
+  box.append(img);
+}
+const coverUrl = (id) => id && `cover?id=${id}`;
+function showAlbum(key) {
+  openAlbum = key;
+  $('filter').value = '';
+  $('scroll').scrollTop = 0;
+  render();
+}
+
+let reading = 0; // songs still to look at
+let tagsDrawn = 0;
+function tagsChanged(last) {
+  if (!last && Date.now() - tagsDrawn < 1500) return;
+  tagsDrawn = Date.now();
+  try { localStorage.setItem('tags', JSON.stringify(tags)); } catch {}
+  if (view === 'albums' || view === 'all') render();
+}
+/** Reads each new song's details once, two at a time, in the background. */
+async function readTags() {
+  if (reading) return;
+  const todo = allAudio().filter((f) => tags[f.path]?.size !== f.size);
+  reading = todo.length;
+  if (!reading) return;
+  let stop = false;
+  const work = async () => {
+    for (let f; !stop && (f = todo.shift());) {
+      const { value, error } = await call('tags', { path: f.path, size: f.size });
+      reading--;
+      if (error) { stop = ['LOGIN', 'VERIFY', 'NETWORK', 'APP'].includes(error.code); continue; } // tried again next time
+      tags[f.path] = {
+        size: f.size, title: clean(value.title), album: cleanAlbum(value.album), artist: clean(value.artist),
+        track: parseInt(value.track, 10) || 0, cover: value.cover,
+      };
+      if (current?.path === f.path) { showCurrent(); report(); }
+      tagsChanged(false);
+    }
+  };
+  await Promise.all([work(), work()]);
+  reading = 0;
+  tagsChanged(true);
+  const known = Object.values(tags);
+  console.log(`Paata song details: ${known.length} read, ${known.filter((t) => t.album).length} with album, ${known.filter((t) => t.cover).length} with cover`);
+}
+/** Forgets songs and covers that are no longer used anywhere. */
+function tidyTags() {
+  const used = new Set([...Object.values(library).flat(), ...playlists.flatMap((p) => p.files)].map((f) => f.path));
+  for (const path of Object.keys(tags)) if (!used.has(path)) delete tags[path];
+  return call('covers', { keep: JSON.stringify([...new Set(Object.values(tags).map((t) => t.cover).filter(Boolean))]) });
+}
+
 // ---------- menu ----------
 /** Shows choices: [[label, run, chosen], ...]. Every choice closes the menu first. */
 function menu(title, items) {
@@ -374,7 +472,7 @@ function fileMenu(f) {
     if (i < list.files.length - 1) items.push(['Move down', () => move(i + 1)]);
     items.push(['Remove from this playlist', () => { list.files.splice(i, 1); savePlaylists(); }]);
   }
-  menu(f.name, items);
+  menu(titleOf(f), items);
 }
 $('new-list').onclick = () => newPlaylist();
 $('more').onclick = () => {
@@ -395,9 +493,22 @@ $('more').onclick = () => {
 
 // ---------- media list ----------
 function render() {
+  const found = view === 'albums' ? albums() : null, album = found?.get(openAlbum);
+  if (found) {
+    entries = album ? album.files : [...found.values()].map((a) => ({
+      name: a.name, path: '', isDir: true, kind: 'album', album: a, modified: Math.max(...a.files.map((f) => f.modified)), size: a.files.length,
+    }));
+    setTitle(album ? album.name : 'Albums', Boolean(album));
+    if (album) {
+      fillThumb($('album-cover'), coverUrl(album.cover), 'album');
+      $('album-info').textContent = [...album.artists].slice(0, 3).join(', ');
+    }
+  }
+  $('album-head').hidden = !album;
+  $('files').classList.toggle('grid', Boolean(found) && !album);
   const term = $('filter').value.trim().toLowerCase();
   const order = {
-    name: (a, b) => byName(a.name, b.name),
+    name: (a, b) => byName(titleOf(a), titleOf(b)),
     newest: (a, b) => b.modified - a.modified,
     largest: (a, b) => b.size - a.size,
   }[$('sort').value];
@@ -410,23 +521,25 @@ function render() {
     b.hidden = Boolean(b.dataset.type) && !kinds.has(b.dataset.type);
     b.setAttribute('aria-pressed', b.dataset.type === type);
   }
-  shown = files.filter((f) => f.kind && (!type || f.kind === type) && f.name.toLowerCase().includes(term))
-    .sort((a, b) => (view === 'playlists' ? 0 : Boolean(b.isDir) - Boolean(a.isDir) || order(a, b)));
+  shown = files.filter((f) => f.kind && (!type || f.kind === type) && `${f.name} ${titleOf(f)} ${tags[f.path]?.album || ''} ${tags[f.path]?.artist || ''}`.toLowerCase().includes(term))
+    .sort((a, b) => (view === 'playlists' ? 0 : album ? (tags[a.path]?.track || 999) - (tags[b.path]?.track || 999) || byName(a.name, b.name) : Boolean(b.isDir) - Boolean(a.isDir) || order(a, b)));
   $('files').replaceChildren(...shown.map(row));
   const media = shown.filter((f) => !f.isDir).length;
   $('play-row').hidden = !shown.some(isPlayable);
   $('tools').hidden = !files.length;
   const open = view === 'folders' && trail.at(-1)?.path;
   $('add-folder').hidden = !open || !isOwn(open) || sources.some((x) => x.id === open);
-  $('sort-go').hidden = view === 'playlists'; // these keep the order you give them
+  $('sort-go').hidden = view === 'playlists' || Boolean(album); // these keep the order you give them
   $('new-list').hidden = view !== 'playlists' || Boolean(openList);
   $('empty-go').hidden = shown.length > 0 || sources.length > 0 || view === 'playlists';
   $('status').classList.toggle('empty', !shown.length);
-  $('status').textContent = shown.length && !media ? ''
+  $('status').textContent = found && shown.length && !album ? `${count(shown.length, 'album')}${reading ? ` · Reading details of ${count(reading, 'song')}…` : ''}`
+    : shown.length && !media ? ''
     : shown.length ? count(media, 'file')
     : term ? 'Nothing matches that search.'
       : view === 'playlists' ? (openList ? 'This playlist is empty. Tap ⋮ beside any song or video to add it.' : 'Make a playlist, then tap ⋮ beside any song or video to add it.')
       : !sources.length ? 'Add a TeraBox folder and everything in it shows up here.'
+      : view === 'albums' ? 'No songs yet. Songs from your added folders are grouped by movie or album here.'
       : view === 'all' && sources.some((x) => progress[x.id]?.busy) ? 'Looking for media…' : 'No music, videos or pictures here.';
 }
 function row(f) {
@@ -436,9 +549,10 @@ function row(f) {
   b.dataset.path = f.path;
   b.classList.toggle('current', f.path === current?.path);
   const thumb = document.createElement('span');
-  thumb.className = f.isDir ? 'thumb folder' : 'thumb';
-  thumb.append(icon(f.kind));
-  if (f.thumb && !f.isDir) {
+  thumb.className = f.isDir && !f.album ? 'thumb folder' : 'thumb';
+  const cover = f.album ? f.album.cover : coverOf(f);
+  if (cover || !f.thumb) fillThumb(thumb, coverUrl(cover), f.kind); else thumb.append(icon(f.kind));
+  if (f.thumb && !f.isDir && !cover) {
     const img = new Image();
     img.loading = 'lazy';
     img.alt = '';
@@ -449,19 +563,19 @@ function row(f) {
   const text = document.createElement('span');
   const name = document.createElement('span');
   name.className = 'name';
-  name.textContent = f.name;
+  name.textContent = titleOf(f);
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = f.list ? count(f.list.files.length, 'file') : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name].filter(Boolean).join(' · ');
+  meta.textContent = f.album ? count(f.album.files.length, 'song') : f.list ? count(f.list.files.length, 'file') : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'albums' ? tags[f.path]?.artist : tags[f.path]?.album || (view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name)].filter(Boolean).join(' · ');
   text.append(name, meta);
   b.append(thumb, text);
-  b.onclick = () => (f.list ? openPlaylist(f.list) : f.isDir ? openFolder([...trail, { label: f.name, path: f.path }]) : playFrom(f));
+  b.onclick = () => (f.album ? showAlbum(f.album.key) : f.list ? openPlaylist(f.list) : f.isDir ? openFolder([...trail, { label: f.name, path: f.path }]) : playFrom(f));
   li.append(b);
   if (isPlayable(f)) {
     const more = button('', () => fileMenu(f));
     more.append(icon('more'));
     more.className = 'icon more';
-    more.setAttribute('aria-label', `Options for ${f.name}`);
+    more.setAttribute('aria-label', `Options for ${titleOf(f)}`);
     li.append(more);
   }
   return li;
@@ -516,6 +630,16 @@ function release() {
   video.removeAttribute('src');
   video.load();
 }
+/** Name, album and cover of the current file, in both players. */
+function showCurrent() {
+  const f = current, cover = coverUrl(coverOf(f));
+  $('from').textContent = tags[f.path]?.album || sources.find((x) => x.id === f.source)?.name || '';
+  $('mini-name').textContent = $('now').textContent = titleOf(f);
+  fillThumb($('mini-thumb'), cover, f.kind);
+  fillThumb($('placeholder'), cover, 'audio');
+  document.title = `${titleOf(f)} – Paata`;
+  syncMini();
+}
 function play(f, addToHistory = true) {
   rememberPosition();
   if (current && current !== f && addToHistory) history.push(current);
@@ -525,13 +649,9 @@ function play(f, addToHistory = true) {
   release();
   clearSubtitles();
   $('stage').dataset.kind = f.kind;
-  $('from').textContent = sources.find((x) => x.id === f.source)?.name || '';
-  $('mini-name').textContent = f.name;
-  $('mini-thumb').replaceChildren(icon(f.kind));
   $('mini-play').hidden = f.kind === 'image';
   say('');
-  $('now').textContent = f.name;
-  document.title = `${f.name} – Paata`;
+  showCurrent();
   for (const b of $('files').querySelectorAll('.file')) b.classList.toggle('current', b.dataset.path === f.path);
   $('image').hidden = f.kind !== 'image';
   $('image').removeAttribute('src');
@@ -736,7 +856,8 @@ for (const e of ['playing', 'pause', 'ended', 'emptied']) video.addEventListener
 // Keeps playback going with the screen off, and feeds the lock screen controls.
 function report() {
   if (current && current.kind !== 'image' && video.readyState > 0) {
-    window.Android?.nowPlaying(current.name, !video.paused, video.currentTime, video.duration || 0, video.playbackRate);
+    const t = tags[current.path];
+    window.Android?.nowPlaying(titleOf(current), !video.paused, video.currentTime, video.duration || 0, video.playbackRate, t?.album || '', t?.cover || '');
   }
 }
 for (const e of ['loadedmetadata', 'durationchange', 'playing', 'pause', 'seeked', 'ratechange']) video.addEventListener(e, report);
@@ -745,6 +866,7 @@ window.goBack = () => {
   if ($('menu').open) { $('menu').close(); return true; }
   if ($('stage').classList.contains('open')) { openPlayer(false); return true; }
   if (view === 'all') return false;
+  if (view === 'albums' && openAlbum) { showAlbum(''); return true; }
   if (view === 'playlists' && openList) { openPlaylist(null); return true; }
   if (view === 'folders' && trail.length) openFolder(trail.slice(0, -1)); else show('all');
   return true;
@@ -762,5 +884,6 @@ window.goBack = () => {
   signedInNow = value.signedIn;
   $('host').replaceChildren(...value.hosts.map((h) => new Option(new URL(h).host, h)));
   show(sources.length ? 'all' : 'sources');
+  await tidyTags();
   refreshAll();
 })();

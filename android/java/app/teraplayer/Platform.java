@@ -1,5 +1,6 @@
 package app.teraplayer;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -16,4 +17,8 @@ interface Platform {
     /** Shows a shared link on TeraBox's page, for a password or a human check. */
     void verify(String url);
     String userAgent();
+    /** Folder for album covers. */
+    File covers();
+    /** A small JPEG of a picture, or null if it is not one. */
+    byte[] shrink(byte[] picture);
 }

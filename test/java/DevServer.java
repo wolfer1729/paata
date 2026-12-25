@@ -34,6 +34,8 @@ final class DevServer {
             @Override public InputStream asset(String name) throws IOException { return new FileInputStream(new File(args[1], name)); }
             @Override public String get(String key, String fallback) { return store.getOrDefault(key, fallback); }
             @Override public void put(String key, String value) { store.put(key, value); }
+            @Override public File covers() { File d = new File("build/test-covers"); d.mkdirs(); return d; }
+            @Override public byte[] shrink(byte[] picture) { return picture; }
             @Override public String userAgent() { return "test"; }
             @Override public void verify(String url) { System.err.println("verify " + url); }
             @Override public void login(String h) {

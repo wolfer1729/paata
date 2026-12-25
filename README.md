@@ -15,6 +15,7 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 - Tap the small player at the bottom for all the controls: speed, repeat, shuffle, quality, subtitles and full screen.
 - **Playlists**: tap ⋮ beside a song or video to add it to a playlist or play it next. Inside a playlist, ⋮ also moves or removes it. The ⋮ at the top adds everything shown.
 - **All media** lists everything from all your links, subfolders included. Tap **Music**, **Videos** or **Pictures** to see one kind. **Folders** shows the same links as folders.
+- **Albums** groups songs by the album or movie named inside each MP3, FLAC or M4A file, with its cover. Songs without one are grouped by folder. Each song is read once, which uses a little data.
 - Links are checked for new files when the app starts, or with the refresh button at the top.
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.
@@ -54,4 +55,9 @@ ffmpeg -f lavfi -i testsrc=s=640x360:r=24 -f lavfi -i sine -t 60 -c:v libx264 -p
 ffmpeg -i clip.mp4 -c copy -f hls -hls_time 5 -hls_list_size 0 hls.m3u8
 ffmpeg -i clip.mp4 -vn clip.mp3
 ffmpeg -i clip.mp4 -frames:v 1 pic.png
+ffmpeg -i clip.mp4 -frames:v 1 cover.jpg
+ffmpeg -i clip.mp3 -i cover.jpg -map 0:a -map 1 -c copy -id3v2_version 3 -metadata album="Road Movie - www.Songs.com" -metadata track=2 one.mp3
+ffmpeg -i clip.mp3 -i cover.jpg -map 0:a -map 1 -c copy -id3v2_version 4 -metadata album="ROAD MOVIE (Original Motion Picture Soundtrack)" -metadata track=1/2 two.mp3
 ```
+
+Also make `tagged.mp3`, `tagged.flac` and `tagged.m4a` the same way, with title `పాట Song`, album `Movie`, artist `Singer`, track 7 and the cover.

@@ -1,7 +1,7 @@
 {
   "name": "paata",
   "productName": "Paata",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Android player for the media in your own TeraBox folders",
   "private": true,
   "scripts": {

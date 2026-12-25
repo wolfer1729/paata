@@ -70,7 +70,7 @@ const server = http.createServer((req, res) => {
       if (p.endsWith('.srt')) return res.end(SRT);
       if (p.includes('one.mp3') && !seen.expired) { seen.expired++; res.statusCode = 403; return res.end(); }
       if (p.includes('broken')) { res.setHeader('Content-Type', 'application/json'); res.statusCode = 403; return res.end('{"error_code":31326}'); }
-      const data = fs.readFileSync(path.join(MEDIA, p.endsWith('.mp3') ? 'clip.mp3' : p.endsWith('.png') ? 'pic.png' : 'clip.mp4'));
+      const data = fs.readFileSync(path.join(MEDIA, /one\.mp3|two\.mp3|tagged/.test(p) ? path.basename(p) : p.endsWith('.mp3') ? 'clip.mp3' : p.endsWith('.png') ? 'pic.png' : 'clip.mp4'));
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Disposition', 'attachment');
@@ -88,7 +88,8 @@ const server = http.createServer((req, res) => {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function run(url) {
   await app.whenReady();
-  const win = new BrowserWindow({ width: 360, height: 792, useContentSize: true });
+  const win = new BrowserWindow({ width: 360, height: 792, useContentSize: true, show: false, webPreferences: { offscreen: true, backgroundThrottling: false } }); // works with the screen locked
+  win.webContents.setAudioMuted(true);
   await win.loadURL(url);
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const until = async (label, code, ms = 15000) => {
@@ -113,6 +114,7 @@ async function run(url) {
     for (const [w, text] of [[360, 100], [320, 100], [360, 130], [792, 100]]) {
       win.setContentSize(w, w > 700 ? 360 : 700);
       await js(`document.documentElement.style.fontSize = '${text}%'; 0`);
+      for (let i = 0; i < 50 && await js('innerWidth') !== w; i++) await wait(100);
       await wait(350);
       if (w > 700) await shot(`wide-${label}`);
       const bad = await js(`[...document.querySelectorAll('body *')].filter((e) => {
@@ -145,10 +147,20 @@ async function run(url) {
   await js(`library.songsAAAA[0].name = was; render(); document.querySelector('[data-type=video]').click()`);
   await until('shows only videos', `${names} === 'Film.mp4'`);
   await js(`document.querySelector('[data-type=""]').click()`);
+  await until('reads song details', `!reading && Object.keys(tags).length === 2`);
+  await tab('albums');
+  await until('groups songs by movie, ignoring site names and soundtrack endings', `${names} === 'Road Movie' && document.querySelector('#files .meta').textContent === '2 songs'`);
+  await until('shows the album cover', `document.querySelector('#files .thumb img')?.naturalWidth > 0 && !document.querySelector('#files .thumb svg')`);
+  await shot('albums'); await fits('Albums');
+  await click('Road Movie');
+  await until('album lists songs in track order', `${names} === 'two.mp3|one.mp3' && document.getElementById('title').textContent === 'Road Movie'`);
+  await shot('album'); await fits('Album');
+  await until('back returns to the albums', `goBack() && ${names} === 'Road Movie'`);
+  await tab('all');
   await click('one.mp3');
   await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
   assert.equal(seen.expired, 1);
-  await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true`);
+  await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true && calls.at(-1)[5] === 'Road Movie' && calls.at(-1)[6].length === 40`);
   await shot('all');
   await js(`document.getElementById('mini-open').click()`);
   await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
@@ -187,6 +199,12 @@ async function run(url) {
 
   await tab('folders');
   await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
+  for (const ext of ['mp3', 'flac', 'm4a']) {
+    const { value } = await js(`call('tags', { path: '/tagged.${ext}', size: ${fs.statSync(path.join(MEDIA, 'tagged.' + ext)).size} })`);
+    assert.deepEqual([value.title, value.album, value.artist, parseInt(value.track, 10)], ['పాట Song', 'Movie', 'Singer', 7], ext);
+    assert.match(value.cover, /^[0-9a-f]{40}$/, `${ext} cover`);
+  }
+  console.log('ok   reads details and covers from MP3, FLAC and M4A');
   await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
   await js(`document.getElementById('add-folder').click()`);
   await until('shows an own folder in All media', `view === 'all' && sources.at(-1).name === 'Shows' && ${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|Film.mp4|one.mp3|pic.png|song.mp3|two.mp3'`);
@@ -261,7 +279,7 @@ server.listen(0, '127.0.0.1', () => {
   const root = path.join(__dirname, '..');
   const src = 'android/java/app/teraplayer';
   execFileSync(path.join(jdk, 'bin', 'javac'), ['-nowarn', '-XDignore.symbol.file', '-cp', 'test/lib/json.jar', '-d', 'build/test',
-    ...['Platform', 'TeraBox', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
+    ...['Platform', 'Tags', 'TeraBox', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
   const java = spawn(path.join(jdk, 'bin', 'java'), ['-cp', ['build/test', 'test/lib/json.jar'].join(path.delimiter),
     'app.teraplayer.DevServer', `http://127.0.0.1:${server.address().port}`, 'android/assets'], { cwd: root });
   const finish = (code) => { java.kill(); app.exit(code); };

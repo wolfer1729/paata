@@ -281,6 +281,31 @@ final class TeraBox {
         return open(link(path, true), null, range);
     }
 
+    /** Song details inside a file. */
+    Tags tags(String path, long size) throws IOException, JSONException {
+        return Tags.read((at, count) -> {
+            HttpURLConnection c;
+            try {
+                c = media(path, "bytes=" + at + "-" + (at + count - 1));
+            } catch (JSONException e) {
+                throw new ApiException("API", "TeraBox sent an unexpected reply.");
+            }
+            try {
+                int status = c.getResponseCode();
+                if (status == 416) return new byte[0];
+                if (status != 206 && (status != 200 || at > 0)) throw new ApiException("API", "TeraBox answered with HTTP " + status + ".");
+                byte[] out = new byte[count];
+                int n = 0;
+                try (InputStream in = c.getInputStream()) {
+                    for (int r; n < count && (r = in.read(out, n, count - n)) > 0; ) n += r;
+                }
+                return Arrays.copyOf(out, n);
+            } finally {
+                c.disconnect();
+            }
+        }, size);
+    }
+
     /** Converted HLS playlist; throws NOSTREAM when there is none at this quality. */
     String playlist(String path, String quality) throws IOException {
         if (!QUALITIES.contains(quality)) throw new ApiException("API", "Unknown quality.");

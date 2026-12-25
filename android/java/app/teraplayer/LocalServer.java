@@ -4,6 +4,9 @@ import java.io.BufferedOutputStream;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,9 +16,12 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.security.MessageDigest;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -158,6 +164,9 @@ final class LocalServer {
                 case "media":
                     upstream = box.media(q.get("path"), range);
                     break;
+                case "cover":
+                    cover(q.get("id"), out);
+                    return;
                 case "hls":
                     send(out, 200, "application/vnd.apple.mpegurl",
                             rewrite(box.playlist(q.get("path"), q.get("q")), box.host + "/api/streaming"));
@@ -208,6 +217,8 @@ final class LocalServer {
                 case "list": value = api.list(q.get("dir")); break;
                 case "sources": platform.put("sources", new JSONArray(q.get("list")).toString()); break;
                 case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
+                case "tags": value = tags(q.get("path"), Long.parseLong(q.get("size"))); break;
+                case "covers": keepCovers(new JSONArray(q.get("keep"))); break;
                 case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
                 case "diagnose": value = api.diagnose(q.get("path"), "video".equals(q.get("kind"))); break;
                 case "check": api.link(q.get("path"), true); break; // why a file will not play
@@ -226,6 +237,42 @@ final class LocalServer {
         } catch (Exception e) {
             String code = e instanceof TeraBox.ApiException ? ((TeraBox.ApiException) e).code : "APP";
             return "{\"error\":{\"code\":" + JSONObject.quote(code) + ",\"message\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}}";
+        }
+    }
+
+    // ---------- song details ----------
+
+    private JSONObject tags(String path, long size) throws Exception {
+        Tags t = api.tags(path, size);
+        String id = "";
+        byte[] picture = t.cover == null ? null : platform.shrink(t.cover);
+        if (picture != null) {
+            StringBuilder hex = new StringBuilder();
+            for (byte b : MessageDigest.getInstance("SHA-1").digest(picture)) hex.append(String.format("%02x", b));
+            id = hex.toString();
+            File file = new File(platform.covers(), id);
+            if (!file.exists()) {
+                File part = File.createTempFile("new", null, platform.covers());
+                try (OutputStream o = new FileOutputStream(part)) { o.write(picture); }
+                if (!part.renameTo(file)) part.delete();
+            }
+        }
+        return new JSONObject().put("title", t.title).put("album", t.album).put("artist", t.artist).put("track", t.track).put("cover", id);
+    }
+
+    private void keepCovers(JSONArray keep) {
+        Set<String> wanted = new HashSet<>();
+        for (int i = 0; i < keep.length(); i++) wanted.add(keep.optString(i));
+        File[] files = platform.covers().listFiles();
+        if (files != null) for (File f : files) if (!wanted.contains(f.getName())) f.delete();
+    }
+
+    private void cover(String id, OutputStream out) throws IOException {
+        File file = id != null && id.matches("[0-9a-f]{40}") ? new File(platform.covers(), id) : null;
+        if (file == null || !file.exists()) { send(out, 404, "text/plain", "Not found"); return; }
+        try (InputStream in = new FileInputStream(file)) {
+            head(out, 200, "image/jpeg", "Content-Length: " + file.length() + "\r\n");
+            copy(in, out);
         }
     }
 
