@@ -50,7 +50,23 @@ final class TeraBox {
 
     // ---------- HTTP ----------
 
-    /** Follows redirects itself, so each host is only sent its own cookies. */
+    // One service under several names: files can be served from another one than the user signed in on.
+    private static final Pattern OWN_HOST = Pattern.compile("(?:[a-z0-9-]+\\.)*(?:terabox\\.com|1024terabox\\.com|terabox\\.app)");
+    private static final Pattern SESSION = Pattern.compile("(?:^|;\\s*)(ndus=[^;]+)");
+
+    /** Cookies for a URL, adding the sign-in for TeraBox's own hosts and no others. */
+    String cookiesFor(String url) throws IOException {
+        String cookies = platform.cookies(url);
+        if (cookies != null && SESSION.matcher(cookies).find()) return cookies;
+        URL u = new URL(url);
+        if (!"https".equals(u.getProtocol()) || !OWN_HOST.matcher(u.getHost()).matches()) return cookies;
+        String home = platform.cookies(host + "/");
+        Matcher session = SESSION.matcher(home == null ? "" : home);
+        if (!session.find()) return cookies;
+        return cookies == null || cookies.isEmpty() ? session.group(1) : cookies + "; " + session.group(1);
+    }
+
+    /** Follows redirects itself, so cookies are chosen anew for each host. */
     HttpURLConnection open(String url, String form, String range) throws IOException {
         for (int hop = 0; hop < 6; hop++) {
             URL u = new URL(url);
@@ -63,7 +79,7 @@ final class TeraBox {
             c.setReadTimeout(30000);
             c.setRequestProperty("User-Agent", platform.userAgent());
             c.setRequestProperty("Accept-Encoding", "identity");
-            String cookies = platform.cookies(url);
+            String cookies = cookiesFor(url);
             if (cookies != null) c.setRequestProperty("Cookie", cookies);
             if (range != null) c.setRequestProperty("Range", range);
             int status;
@@ -279,6 +295,85 @@ final class TeraBox {
         }
         if (errno == -6) throw describe(errno);
         throw new ApiException("NOSTREAM", "No " + quality + "p stream for this file (error " + errno + ").");
+    }
+
+    private static final String[] FORMATS = {
+        "avc1=H.264", "hvc1=H.265", "hev1=H.265", "av01=AV1", "vp09=VP9", "mp4v=MPEG-4", "V_MPEG4/ISO/AVC=H.264", "V_MPEGH=H.265",
+        "V_AV1=AV1", "V_VP9=VP9", "V_VP8=VP8", "mp4a=AAC", "ac-3=AC-3", "ec-3=E-AC-3", "A_AAC=AAC", "A_AC3=AC-3", "A_EAC3=E-AC-3",
+        "A_DTS=DTS", "A_OPUS=Opus", "A_VORBIS=Vorbis",
+    };
+
+    /** Tries every way to play a file and says what came back, without names or links. */
+    String diagnose(String path, boolean video) throws JSONException {
+        StringBuilder out = new StringBuilder();
+        if (video && !path.startsWith(SHARE)) {
+            for (String q : new String[] {"720", "480", "360"}) {
+                String result;
+                try {
+                    playlist(path, q);
+                    result = "ok";
+                } catch (IOException e) {
+                    Matcher m = Pattern.compile("error (-?\\d+)").matcher(String.valueOf(e.getMessage()));
+                    result = m.find() ? "error " + m.group(1) : e.getMessage();
+                }
+                out.append(q).append("p: ").append(result).append("; ");
+            }
+        }
+        out.append("original: ");
+        HttpURLConnection c = null;
+        try {
+            c = media(path, "bytes=0-524287");
+            int status = c.getResponseCode();
+            String range = c.getHeaderField("Content-Range");
+            String head = sample(status >= 400 ? c.getErrorStream() : c.getInputStream());
+            String sent = cookiesFor(c.getURL().toString());
+            out.append(c.getURL().getHost()).append(sent != null && sent.contains("ndus=") ? " (signed in)" : " (no sign-in)")
+                    .append(", HTTP ").append(status).append(", ").append(c.getContentType());
+            Matcher error = Pattern.compile("\"(?:errno|error_code)\"\\s*:\\s*(-?\\d+)").matcher(head);
+            if (head.startsWith("{") && error.find()) return out.append(", error ").append(error.group(1)).toString();
+            if (status >= 400) return out.toString();
+            out.append(", ").append(container(head));
+            String formats = formats(head);
+            if (formats.isEmpty() && status == 206 && range != null) { // mp4 can keep this at the end
+                long size = Long.parseLong(range.substring(range.lastIndexOf('/') + 1));
+                c.disconnect();
+                c = media(path, "bytes=" + Math.max(0, size - 2_000_000) + "-" + (size - 1));
+                formats = formats(sample(c.getInputStream()));
+            }
+            out.append(formats);
+        } catch (IOException | NumberFormatException e) {
+            out.append(e.getMessage());
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return out.toString();
+    }
+
+    private static String sample(InputStream in) throws IOException {
+        if (in == null) return "";
+        try (InputStream s = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            for (int n; out.size() < 2_000_000 && (n = s.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toString("ISO-8859-1");
+        }
+    }
+
+    private static String container(String head) {
+        if (head.startsWith("ftyp", 4)) return "MP4";
+        if (head.startsWith("\u001aE\u00df\u00a3")) return "MKV/WebM";
+        if (head.startsWith("RIFF")) return head.startsWith("AVI", 8) ? "AVI" : "WAV";
+        if (head.startsWith("ID3") || head.startsWith("\u00ff\u00fb")) return "MP3";
+        if (head.startsWith("FLV")) return "FLV";
+        if (head.startsWith("G")) return "MPEG-TS";
+        if (head.startsWith("<")) return "a web page, not media";
+        return "unknown type";
+    }
+
+    private static String formats(String data) {
+        Set<String> found = new java.util.LinkedHashSet<>();
+        for (String f : FORMATS) if (data.contains(f.substring(0, f.indexOf('=')))) found.add(f.substring(f.indexOf('=') + 1));
+        return found.isEmpty() ? "" : " " + String.join(" + ", found);
     }
 
     /** The /api/download signature: RC4 of data under key, both supplied by TeraBox. */

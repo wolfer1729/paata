@@ -209,6 +209,7 @@ final class LocalServer {
                 case "sources": platform.put("sources", new JSONArray(q.get("list")).toString()); break;
                 case "playlists": platform.put("playlists", new JSONArray(q.get("list")).toString()); break;
                 case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
+                case "diagnose": value = api.diagnose(q.get("path"), "video".equals(q.get("kind"))); break;
                 case "check": api.link(q.get("path"), true); break; // why a file will not play
                 case "verify":
                     if (!q.get("id").matches("[A-Za-z0-9_-]+")) throw new IOException("Unknown link.");

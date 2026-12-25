@@ -6,18 +6,19 @@ An Android app that plays the video, music and pictures in TeraBox folder links 
 
 1. On the phone, download `Paata.apk` from the [latest release](https://github.com/wolfer1729/paata/releases/latest) and open it. Android 8 or later.
 2. Allow installs from that source when Android asks.
-3. In **Sources**, paste one or more TeraBox share links and press **Add**.
+3. In **Sources**, paste a TeraBox share link and press **Add link**.
 
 Signing in is optional, but TeraBox may only play shared files for signed-in visitors. Any TeraBox account works. Being signed in to the TeraBox app does not count, because Android keeps apps' logins separate. Use your TeraBox email or phone number and password: Google usually refuses to log in inside apps. If the page does not open, choose another TeraBox address, because some networks block `terabox.com`.
 
 ## Use
 
-- **Playlists**: tap ⋮ beside a song or video to add it to a playlist or play it next. Inside a playlist, ⋮ also moves or removes it. **Add all to playlist** adds everything shown.
-- **All media** lists everything from all your links, subfolders included. **Folders** shows the same links as folders.
-- Links are checked for new files when the app starts, or with **Refresh all**.
+- Tap the small player at the bottom for all the controls: speed, repeat, shuffle, quality, subtitles and full screen.
+- **Playlists**: tap ⋮ beside a song or video to add it to a playlist or play it next. Inside a playlist, ⋮ also moves or removes it. The ⋮ at the top adds everything shown.
+- **All media** lists everything from all your links, subfolders included. Tap **Music**, **Videos** or **Pictures** to see one kind. **Folders** shows the same links as folders.
+- Links are checked for new files when the app starts, or with the refresh button at the top.
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.
-- When signed in, your own files are under **Folders > My TeraBox**, where TeraBox's converted streams are used too.
+- When signed in, your own files are under **Folders > My TeraBox**, where TeraBox's converted streams are used too. Open a folder there and press **Show this folder in All media** to add it as a source.
 - Playback continues with the screen off or in another app, with controls on the lock screen. Swipe the app away from recent apps to stop it.
 - If the phone stops it after a while, set the app's battery use to unrestricted in Android settings.
 - Videos resume where you stopped.

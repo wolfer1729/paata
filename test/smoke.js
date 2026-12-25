@@ -16,7 +16,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const f = (p, extra) => ({ path: p, server_filename: path.posix.basename(p), isdir: 0, size: 5e6, server_mtime: 1, ...extra });
 const TREE = {
   '/': [f('/Shows', { isdir: 1 }), f('/notes.pdf')],
-  '/Shows': [f('/Shows/Ep 10.mp4'), f('/Shows/Ep 2 & #1.mp4'), f('/Shows/Ep 2 & #1.srt'), f('/Shows/song.mp3'), f('/Shows/pic.png')],
+  '/Shows': [f('/Shows/Ep 10.mp4'), f('/Shows/Ep 2 & #1.mp4'), f('/Shows/Ep 2 & #1.srt'), f('/Shows/song.mp3'), f('/Shows/pic.png'), f('/Shows/broken.mp4')],
 };
 const SHARES = {
   songsAAAA: { '': [f('/Album', { isdir: 1 })], '/Album': [f('/Album/one.mp3'), f('/Album/CD2', { isdir: 1 })], '/Album/CD2': [f('/Album/CD2/two.mp3')] },
@@ -69,6 +69,7 @@ const server = http.createServer((req, res) => {
       const p = url.searchParams.get('p');
       if (p.endsWith('.srt')) return res.end(SRT);
       if (p.includes('one.mp3') && !seen.expired) { seen.expired++; res.statusCode = 403; return res.end(); }
+      if (p.includes('broken')) { res.setHeader('Content-Type', 'application/json'); res.statusCode = 403; return res.end('{"error_code":31326}'); }
       const data = fs.readFileSync(path.join(MEDIA, p.endsWith('.mp3') ? 'clip.mp3' : p.endsWith('.png') ? 'pic.png' : 'clip.mp4'));
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'application/octet-stream');
@@ -87,7 +88,7 @@ const server = http.createServer((req, res) => {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function run(url) {
   await app.whenReady();
-  const win = new BrowserWindow({ width: 400, height: 840, useContentSize: true });
+  const win = new BrowserWindow({ width: 360, height: 792, useContentSize: true });
   await win.loadURL(url);
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const until = async (label, code, ms = 15000) => {
@@ -105,6 +106,28 @@ async function run(url) {
 
   const names = `[...document.querySelectorAll('#files .name')].map((n) => n.textContent).join('|')`;
   const tab = (name) => js(`document.querySelector('[data-view=${name}]').click()`);
+  const more = (name) => js(`document.querySelector('[aria-label="Options for ${name}"]').click()`);
+  const pick = (label) => js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === '${label}').click()`);
+  /** Nothing may stick out of the screen or be cut off inside a button. */
+  const fits = async (label) => {
+    for (const [w, text] of [[360, 100], [320, 100], [360, 130], [792, 100]]) {
+      win.setContentSize(w, w > 700 ? 360 : 700);
+      await js(`document.documentElement.style.fontSize = '${text}%'; 0`);
+      await wait(350);
+      if (w > 700) await shot(`wide-${label}`);
+      const bad = await js(`[...document.querySelectorAll('body *')].filter((e) => {
+        const r = e.getBoundingClientRect();
+        if (e.closest('svg') || !r.width || !e.checkVisibility({ visibilityProperty: true })) return false;
+        return r.left < -1 || r.right > innerWidth + 1 || (e.closest('#controls, #tabs, #mini') && r.bottom > innerHeight + 1) || (e.matches('button, nav, #scroll, #sources-view, #controls, #menu') && e.scrollWidth > e.clientWidth + 1);
+      }).map((e) => (e.id || e.className || e.tagName) + ':' + e.textContent.trim().slice(0, 30))`);
+      assert.equal(await js('innerWidth'), w);
+      assert.deepEqual(bad, [], `${label} does not fit ${w}px at ${text}% text`);
+    }
+    await js(`document.documentElement.style.fontSize = ''; 0`);
+    win.setContentSize(360, 792);
+    console.log('ok  ', label, 'fits small screens and large text');
+  };
+
   await js(`window.calls = []; window.Android = { keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
 
   await until('opens on Sources, no sign-in needed', `!document.getElementById('sources-view').hidden && document.getElementById('host').options.length > 1`);
@@ -113,13 +136,24 @@ async function run(url) {
   await js(`document.getElementById('links').value = 'https://x.com/s/1lockedCCC https://x.com/s/1goneDDDDD'; document.querySelector('#add-form button').click()`);
   await until('explains password and dead links', `/needs a password.*Open on TeraBox.*expired/s.test(document.getElementById('sources').innerText)`);
   await shot('sources');
+  await fits('Sources');
   await tab('all');
   await until('shows all media from every link and subfolder', `${names} === 'Film.mp4|one.mp3|two.mp3'`);
 
+  await js(`window.was = library.songsAAAA[0].name; library.songsAAAA[0].name = 'A_very_long_name_without_any_spaces_that_goes_on_and_on_and_on_'.repeat(3) + '.mp3'; render()`);
+  await fits('All media');
+  await js(`library.songsAAAA[0].name = was; render(); document.querySelector('[data-type=video]').click()`);
+  await until('shows only videos', `${names} === 'Film.mp4'`);
+  await js(`document.querySelector('[data-type=""]').click()`);
   await click('one.mp3');
   await until('plays a shared file, renewing an expired link', `video.currentTime > 0.5`);
   assert.equal(seen.expired, 1);
   await until('reports play to the lock screen', `calls.at(-1)?.[0] === 'one.mp3' && calls.at(-1)[1] === true`);
+  await shot('all');
+  await js(`document.getElementById('mini-open').click()`);
+  await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
+  await shot('player-audio');
+  await fits('Player');
   await js(`video.currentTime = 40`);
   await until('seeks', `video.currentTime > 40.3 && !video.seeking`);
   assert.ok(seen.ranges > 0, 'range requests reach TeraBox');
@@ -138,6 +172,8 @@ async function run(url) {
   await until('plays it after sign-in', `current.name === 'Film.mp4' && video.currentTime > 0.5 && video.videoWidth > 0`);
   await until('shows matching subtitle', `video.textTracks[0]?.mode === 'showing' && video.textTracks[0].activeCues?.[0]?.text === 'Hello subtitle'`);
   await shot('playing');
+  await fits('Video player');
+  await until('back closes the player', `goBack() && !document.getElementById('stage').classList.contains('open')`);
 
   win.webContents.reload();
   await until('remembers sources and library', `sources.length === 4 && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
@@ -151,7 +187,24 @@ async function run(url) {
 
   await tab('folders');
   await click('My TeraBox'); await until('lists own files', `${names} === 'Shows'`);
-  await click('Shows'); await until('natural order', `${names} === 'Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
+  await click('Shows'); await until('natural order', `${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|pic.png|song.mp3'`);
+  await js(`document.getElementById('add-folder').click()`);
+  await until('shows an own folder in All media', `view === 'all' && sources.at(-1).name === 'Shows' && ${names} === 'broken.mp4|Ep 2 & #1.mp4|Ep 10.mp4|Film.mp4|one.mp3|pic.png|song.mp3|two.mp3'`);
+  await click('song.mp3');
+  await until('plays an own file from All media', `current.source === '/Shows' && video.currentTime > 0.3`);
+  await tab('sources'); await shot('own-source');
+  await js(`document.getElementById('own-go').click()`);
+  await until('opens My TeraBox from Sources', `view === 'folders' && ${names} === 'Shows'`);
+  await js(`document.getElementById('add-folder').click()`);
+  await until('lists files of overlapping sources once', `sources.length === 6 && !Object.values(progress).some((p) => p.busy) && library['/'].length === 6 && ${names}.split('song.mp3').length === 2`);
+  await tab('sources');
+  for (const name of ['My TeraBox', 'Shows']) { await more(name); await pick('Remove'); }
+  await js(`document.getElementById('own-go').click()`);
+  await until('back in My TeraBox', `sources.length === 4 && ${names} === 'Shows'`);
+  await click('Shows'); await until('folder can be added again', `${names}.includes('Ep 10.mp4') && !document.getElementById('add-folder').hidden`);
+  await click('broken.mp4');
+  await until('says why a file fails', `/720p: error 31341.*original: 127.0.0.1 .signed in., HTTP 403.*error 31326.*player: 4/s.test(document.getElementById('message-text').textContent)`);
+  assert.match((await js(`call('diagnose', { path: '/Shows/Ep 10.mp4', kind: 'video' })`)).value, /HTTP 206.*MP4 H\.264/);
   await click('Ep 2 & #1.mp4');
   await until('plays HLS after falling back to 480p', `video.currentTime > 0.5 && !!hls && video.videoWidth > 0`);
   assert.ok(seen.segments > 0);
@@ -162,11 +215,9 @@ async function run(url) {
   await until('shows a picture', `document.getElementById('image').naturalWidth > 0 && calls.at(-1) === 'stopped'`);
 
   // Playlists
-  const more = (name) => js(`document.querySelector('[aria-label="Options for ${name}"]').click()`);
-  const pick = (label) => js(`[...document.querySelectorAll('#menu-items button')].find((b) => b.textContent === '${label}').click()`);
   const typeName = (name) => js(`document.getElementById('menu-name').value = '${name}'; document.querySelector('#menu-items .primary').click()`);
   await tab('all');
-  await more('two.mp3'); await pick('Add to playlist…'); await shot('menu'); await pick('New playlist…'); await typeName('Road trip');
+  await more('two.mp3'); await pick('Add to playlist…'); await shot('menu'); await fits('Menu'); await pick('New playlist…'); await typeName('Road trip');
   await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
   await more('one.mp3'); await pick('Add to playlist…'); await pick('Road trip');
   await tab('playlists');
@@ -182,21 +233,22 @@ async function run(url) {
   await js(`step(1)`); await until('Play next comes first', `current.name === 'Film.mp4'`);
   await js(`step(1)`); await until('then the playlist goes on', `current.name === 'two.mp3'`);
   await tab('playlists'); await click('Road trip');
-  await js(`document.getElementById('rename-list').click()`); await typeName('Drive');
+  const options = () => js(`document.getElementById('more').click()`);
+  await options(); await fits('Playlist'); await pick('Rename'); await typeName('Drive');
   await more('one.mp3'); await pick('Remove from this playlist');
   await js(`addTo(playlists[0], Array.from({ length: 2000 }, (_, i) => ({ path: 'share:x:/long folder name/' + i, name: 'n' + i, kind: 'audio' })))`);
   await wait(500);
   win.webContents.reload();
   await until('saves playlists, even long ones', `playlists[0]?.name === 'Drive' && playlists[0].files.length === 2001`);
   await tab('playlists'); await click('Drive');
-  await js(`document.getElementById('delete-list').click()`); await pick('Delete playlist');
+  await options(); await pick('Delete'); await pick('Delete playlist');
   await until('deletes a playlist', `playlists.length === 0 && ${names} === ''`);
 
   await tab('sources');
-  await js(`[...document.querySelectorAll('#sources li')][0].querySelector('button:last-child').click()`);
+  await more('Album'); await pick('Remove');
   await tab('all');
   await until('removing a source removes its media', `sources.length === 3 && ${names} === 'Film.mp4'`);
-  await js(`document.getElementById('logout').click()`);
+  await js(`document.getElementById('logout').click()`); await pick('Sign out');
   await until('signs out', `!signedInNow`);
   assert.equal((await js(`call('list', { dir: '/' })`)).error.code, 'LOGIN');
   assert.equal((await fetch(new URL('/', url))).status, 404, 'no access without the secret path');

@@ -8,92 +8,155 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10.5 9 4.5 3-4.5 3z" fill="currentColor"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 18 5.5-5 3.5 3 3-2.5 4.5 4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2.5 2.5h7A2.5 2.5 0 0 1 21 10v6.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 6h13M3 11h13M3 16h7"/><path d="m14.5 14 6 3.5-6 3.5z" fill="currentColor"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3.600-3.600a4 4 0 0 0-5.700-5.700L12.5 5.800M14 10a4 4 0 0 0-5.700 0l-3.600 3.600a4 4 0 0 0 5.700 5.700l1.100-1.100"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="12" cy="5.5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="18.5" r="1"/></g></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m14.5 5-7 7 7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13L18.5 12z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 6v12M15.5 6v12" stroke-width="3.5"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 6v12"/><path d="M18 6v12l-8.5-6z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M18 6v12"/><path d="M6 6v12l8.5-6z" fill="currentColor"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.5c5 0 5.5 10 10.5 10h4M3 17h3.5c1.700 0 2.900-1.200 3.800-2.700M13.200 9.700C14.100 8.200 15.300 7 17 7h4M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 11V9.5A2.5 2.5 0 0 1 6.5 7H20M17 4l3 3-3 3M20 13v1.5a2.5 2.5 0 0 1-2.5 2.5H4M7 20l-3-3 3-3"/></symbol>
+  <symbol id="i-speed" viewBox="0 0 24 24"><path d="M5.600 18a8.5 8.5 0 1 1 12.800 0M12 13l4-4.5"/></symbol>
+  <symbol id="i-quality" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+  <symbol id="i-subs" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 15h5M15 15h2M7 11h2M12 11h5"/></symbol>
+  <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.200-5.300L20 9.300M20 4.5v4.800h-4.800"/></symbol>
+</svg>
+
 <main id="shell" class="empty">
-  <section id="browser" aria-label="Files">
-    <nav id="tabs" aria-label="Sections">
-      <button data-view="all">All media</button>
-      <button data-view="folders">Folders</button>
-      <button data-view="playlists">Playlists</button>
-      <button data-view="sources">Sources</button>
-    </nav>
-    <div id="media-view">
-      <nav id="crumbs" aria-label="Folder"></nav>
-      <div id="tools">
-        <input id="filter" type="search" placeholder="Search" aria-label="Search">
-        <select id="sort" aria-label="Sort by">
-          <option value="name">Name</option><option value="newest">Newest</option><option value="largest">Largest</option>
-        </select>
-        <button id="play-all" class="primary">Play all</button>
+  <header id="top">
+    <button id="up" class="icon" aria-label="Back" hidden><svg><use href="#i-up"/></svg></button>
+    <h1 id="title">All media</h1>
+    <button id="refresh" class="icon" aria-label="Refresh all"><svg><use href="#i-refresh"/></svg></button>
+    <button id="more" class="icon" aria-label="More options"><svg><use href="#i-more"/></svg></button>
+  </header>
+
+  <section id="media-view">
+    <div id="tools">
+      <label id="search"><svg><use href="#i-search"/></svg><input id="filter" type="search" placeholder="Search" aria-label="Search"></label>
+      <button id="sort-go" class="icon" aria-label="Sort"><svg><use href="#i-sort"/></svg></button>
+      <select id="sort" hidden>
+        <option value="name">Name</option><option value="newest">Newest first</option><option value="largest">Largest first</option>
+      </select>
+    </div>
+    <div id="types" role="group" aria-label="Kind of media">
+      <button data-type="">All</button>
+      <button data-type="audio">Music</button>
+      <button data-type="video">Videos</button>
+      <button data-type="image">Pictures</button>
+    </div>
+    <div id="scroll">
+      <div id="play-row">
+        <button id="play-all" class="primary"><svg><use href="#i-play"/></svg>Play all</button>
+        <button id="shuffle-all"><svg><use href="#i-shuffle"/></svg>Shuffle</button>
       </div>
-      <div id="list-tools">
-        <button id="new-list">New playlist</button>
-        <button id="rename-list">Rename</button>
-        <button id="delete-list">Delete</button>
-        <button id="add-all">Add all to playlist</button>
-      </div>
+      <button id="new-list" class="wide"><svg><use href="#i-add"/></svg>New playlist</button>
+      <button id="add-folder" class="wide"><svg><use href="#i-add"/></svg>Show this folder in All media</button>
       <p id="status" role="status"></p>
       <ul id="files"></ul>
+      <button id="empty-go" class="primary" hidden>Add a folder</button>
     </div>
-    <div id="sources-view" hidden>
-      <form id="add-form">
-        <label for="links">Add TeraBox folder links</label>
-        <textarea id="links" rows="3" placeholder="Paste one or more links" autocapitalize="off" spellcheck="false"></textarea>
-        <button class="primary">Add</button>
-        <p class="error" id="add-error" role="alert"></p>
-      </form>
-      <h2>Your sources</h2>
-      <p id="no-sources">No links yet. Everything you add here appears in All media.</p>
-      <ul id="sources"></ul>
-      <button id="refresh">Refresh all</button>
-      <h2>TeraBox sign-in</h2>
+  </section>
+
+  <section id="sources-view" hidden>
+    <form id="add-form" class="card">
+      <label for="links">Add a TeraBox folder</label>
+      <textarea id="links" rows="2" placeholder="Paste a share link here" autocapitalize="off" spellcheck="false"></textarea>
+      <button class="primary">Add link</button>
+      <p class="error" id="add-error" role="alert"></p>
+      <button type="button" id="own-go" hidden><svg><use href="#i-folder"/></svg>Choose from My TeraBox</button>
+    </form>
+    <h2>Your folders</h2>
+    <p id="no-sources">Nothing here yet. The music, videos and pictures in folders you add appear in All media.</p>
+    <ul id="sources"></ul>
+    <h2>TeraBox account</h2>
+    <div class="card">
       <p id="account"></p>
       <div id="signed-out">
-        <select id="host" aria-label="TeraBox address"></select>
-        <button id="signin-go">Sign in</button>
+        <button id="signin-go" class="primary">Sign in</button>
+        <label for="host">If the sign-in page does not open, try another address:</label>
+        <select id="host"></select>
       </div>
       <button id="logout">Sign out</button>
       <p class="error" id="signin-error" role="alert"></p>
     </div>
   </section>
 
-  <section id="stage" aria-label="Player">
-    <div id="screen">
-      <video id="video" playsinline></video>
-      <img id="image" alt="" hidden>
-      <p id="placeholder">Pick something to play</p>
-      <div id="message" role="alert" hidden><p id="message-text"></p><button id="message-action" hidden></button></div>
-    </div>
-    <div id="controls">
-      <div id="now">Nothing playing</div>
-      <div id="timeline">
-        <span id="elapsed">0:00</span>
-        <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
-        <span id="total">0:00</span>
-      </div>
-      <div id="transport">
-        <button id="prev" title="Previous" aria-label="Previous">⏮︎</button>
-        <button id="back" title="Back 10 seconds" aria-label="Back 10 seconds">−10</button>
-        <button id="play" class="primary" title="Play or pause" aria-label="Play">▶︎</button>
-        <button id="ahead" title="Forward 10 seconds" aria-label="Forward 10 seconds">+10</button>
-        <button id="next" title="Next" aria-label="Next">⏭︎</button>
-        <button id="full" title="Full screen">Full screen</button>
-      </div>
-      <div id="options">
-        <select id="quality" aria-label="Quality">
-          <option value="auto">Quality: auto</option><option value="original">Original</option>
-          <option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option>
-        </select>
-        <select id="speed" aria-label="Speed">
-          <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>Speed: 1×</option>
-          <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
-        </select>
-        <button id="shuffle" aria-pressed="false" title="Shuffle">Shuffle</button>
-        <button id="repeat" title="Repeat">Repeat: off</button>
-        <button id="subs" aria-pressed="true" title="Subtitles" hidden>Subtitles</button>
-      </div>
-    </div>
-  </section>
+  <div id="mini">
+    <button id="mini-open" aria-label="Open player">
+      <span class="thumb" id="mini-thumb"></span>
+      <span><span id="mini-name"></span><span id="mini-meta"></span></span>
+    </button>
+    <button id="mini-play" class="icon" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+    <button id="mini-next" class="icon" aria-label="Next"><svg><use href="#i-next"/></svg></button>
+    <div id="mini-bar"></div>
+  </div>
+
+  <nav id="tabs" aria-label="Sections">
+    <button data-view="all"><svg><use href="#i-audio"/></svg>All media</button>
+    <button data-view="folders"><svg><use href="#i-folder"/></svg>Folders</button>
+    <button data-view="playlists"><svg><use href="#i-list"/></svg>Playlists</button>
+    <button data-view="sources"><svg><use href="#i-link"/></svg>Sources</button>
+  </nav>
 </main>
+
+<section id="stage" aria-label="Player">
+  <header id="stage-top">
+    <button id="collapse" class="icon" aria-label="Close player"><svg><use href="#i-down"/></svg></button>
+    <span id="from"></span>
+    <button id="now-more" class="icon" aria-label="Add to playlist"><svg><use href="#i-add"/></svg></button>
+  </header>
+  <div id="screen">
+    <video id="video" playsinline></video>
+    <img id="image" alt="" hidden>
+    <div id="placeholder"><svg><use href="#i-audio"/></svg></div>
+    <div id="message" role="alert" hidden><p id="message-text"></p><button id="message-action" hidden></button></div>
+  </div>
+  <div id="controls">
+    <div id="heading">
+      <div id="now">Nothing playing</div>
+      <button id="full" class="icon" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+    </div>
+    <div id="timeline">
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
+      <span id="elapsed">0:00</span><span id="total">0:00</span>
+    </div>
+    <div id="transport">
+      <button id="back" class="icon" aria-label="Back 10 seconds">−10</button>
+      <button id="prev" class="icon" aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+      <button id="play" class="primary" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+      <button id="next" class="icon" aria-label="Next"><svg><use href="#i-next"/></svg></button>
+      <button id="ahead" class="icon" aria-label="Forward 10 seconds">+10</button>
+    </div>
+    <div id="options">
+      <button id="shuffle" aria-pressed="false"><svg><use href="#i-shuffle"/></svg><span>Shuffle</span></button>
+      <button id="repeat" aria-pressed="false"><svg><use href="#i-repeat"/></svg><span>Repeat</span></button>
+      <button id="speed-go"><svg><use href="#i-speed"/></svg><span>1×</span></button>
+      <button id="quality-go"><svg><use href="#i-quality"/></svg><span>Auto</span></button>
+      <button id="subs" aria-pressed="true" hidden><svg><use href="#i-subs"/></svg><span>Subtitles</span></button>
+      <select id="speed" hidden>
+        <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>
+        <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+      </select>
+      <select id="quality" hidden>
+        <option value="auto">Auto</option><option value="original">Original</option>
+        <option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option><option value="360">360p</option>
+      </select>
+    </div>
+  </div>
+</section>
+
 <dialog id="menu" aria-labelledby="menu-title">
   <form id="menu-form">
     <h2 id="menu-title"></h2>
@@ -102,6 +165,7 @@
     <button type="button" id="menu-cancel">Cancel</button>
   </form>
 </dialog>
+<div id="toast" role="status" hidden></div>
 <script src="hls.js"></script>
 <script src="app.js"></script>
 </body>

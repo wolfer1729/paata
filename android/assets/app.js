@@ -21,7 +21,8 @@ const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base'
 const mediaUrl = (path) => `media?path=${encodeURIComponent(path)}`;
 
 let view = 'all';
-let sources = [];      // [{ id, name }]
+let type = '';          // kind shown in All media, or '' for every kind
+let sources = [];      // [{ id, name }]; id is a share link's id, or a folder path in the user's own TeraBox
 let library = {};      // source id -> its files, kept between visits
 const progress = {};   // source id -> { busy, error }
 let signedInNow = false;
@@ -64,7 +65,23 @@ function say(text, action, run) {
   $('message-action').hidden = !action;
   $('message-action').textContent = action || '';
   $('message-action').onclick = run || null;
+  syncMini();
 }
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'use'));
+  svg.firstChild.setAttribute('href', `#i-${name}`);
+  return svg;
+}
+const setIcon = (id, name) => $(id).querySelector('use').setAttribute('href', `#i-${name}`);
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2500);
+}
+const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 const positions = JSON.parse(localStorage.getItem('positions') || '{}');
 function rememberPosition() {
@@ -83,17 +100,27 @@ function show(name) {
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.view === name);
   $('media-view').hidden = name === 'sources';
   $('sources-view').hidden = name !== 'sources';
-  $('crumbs').hidden = name !== 'folders' && name !== 'playlists';
+  $('more').hidden = name === 'sources';
+  $('refresh').hidden = !sources.length || (name !== 'sources' && name !== 'all');
   $('filter').value = '';
-  if (name === 'sources') drawSources();
+  $('scroll').scrollTop = 0;
+  if (name === 'sources') { setTitle('Sources'); drawSources(); }
   else if (name === 'folders') openFolder([]);
   else if (name === 'playlists') openPlaylist(null);
-  else render();
+  else { setTitle('All media'); render(); }
 }
-$('tabs').onclick = (e) => { if (e.target.dataset.view) show(e.target.dataset.view); };
+function setTitle(text, inside = false) {
+  $('title').textContent = text;
+  $('up').hidden = !inside;
+}
+$('up').onclick = () => goBack();
+$('tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) show(b.dataset.view); };
+$('types').onclick = (e) => { const b = e.target.closest('button'); if (b) { type = b.dataset.type; $('scroll').scrollTop = 0; render(); } };
+$('empty-go').onclick = () => show('sources');
 
 // ---------- sources ----------
-const root = (id) => `share:${id}:/`;
+const isOwn = (id) => id.startsWith('/');
+const root = (id) => (isOwn(id) ? id : `share:${id}:/`);
 const saveSources = () => call('sources', { list: JSON.stringify(sources) });
 const saveLibrary = () => { try { localStorage.setItem('library', JSON.stringify(library)); } catch {} }; // too big: rebuilt next time
 
@@ -103,7 +130,7 @@ $('add-form').onsubmit = async (e) => {
   for (const link of $('links').value.split(/\s+/).filter((w) => /[/=]/.test(w))) {
     const { value: id } = await call('id', { link });
     if (!id || id === 'null') bad.push(link);
-    else if (!sources.some((x) => x.id === id)) { const x = { id, name: 'New folder' }; sources.push(x); added.push(x); }
+    else if (!sources.some((x) => x.id === id)) { const x = { id, name: 'TeraBox folder' }; sources.push(x); added.push(x); }
   }
   $('add-error').textContent = bad.length ? `Not a TeraBox share link: ${bad.join(', ')}`
     : added.length ? '' : 'Paste a link that is not in the list yet.';
@@ -126,7 +153,7 @@ async function scan(source) {
     const { value, error } = await call('list', { dir: at });
     if (!sources.includes(source)) return; // removed meanwhile
     if (error) { state.error = error; break; }
-    if (at === root(id) && value.length) {
+    if (at === root(id) && value.length && !isOwn(id)) {
       source.name = value.length === 1 ? value[0].name : `${value[0].name} and ${value.length - 1} more`;
       saveSources();
     }
@@ -144,39 +171,50 @@ async function scan(source) {
   if (view === 'all') render();
 }
 async function refreshAll() { for (const x of [...sources]) await scan(x); }
-$('refresh').onclick = refreshAll;
+$('refresh').onclick = () => { toast('Looking for new files…'); refreshAll(); };
 
 function drawSources() {
   $('no-sources').hidden = sources.length > 0;
-  $('refresh').hidden = !sources.length;
+  if (view === 'sources') $('refresh').hidden = !sources.length;
   $('sources').replaceChildren(...sources.map((x) => {
     const li = document.createElement('li');
+    li.className = 'source';
+    const thumb = document.createElement('span');
+    thumb.className = 'thumb folder';
+    thumb.append(icon('folder'));
     const text = document.createElement('div');
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = x.name;
     const meta = document.createElement('span');
     const { busy, error } = progress[x.id] || {};
-    const count = (library[x.id] || []).filter((f) => f.kind).length;
+    const files = (library[x.id] || []).filter((f) => f.kind).length;
     meta.className = error ? 'error' : 'meta';
-    meta.textContent = error ? error.message : `${busy ? 'Looking for media… ' : ''}${count} media file${count === 1 ? '' : 's'}`;
+    meta.textContent = error ? error.message : `${busy ? 'Looking for media… ' : ''}${count(files, 'file')}`;
     text.append(name, meta);
-    li.append(text);
-    if (error?.code === 'VERIFY') li.append(button('Open on TeraBox', () => call('verify', { id: x.id })));
-    else if (error && error.code !== 'GONE') li.append(button('Try again', () => scan(x)));
-    li.append(button('Remove', () => {
+    const remove = ['Remove', () => {
       sources = sources.filter((o) => o !== x);
       delete library[x.id];
       delete progress[x.id];
       saveSources();
       saveLibrary();
       drawSources();
-    }));
+    }];
+    const more = button('', () => menu(x.name, [['Refresh', () => scan(x)], remove]));
+    more.className = 'icon';
+    more.setAttribute('aria-label', `Options for ${x.name}`);
+    more.append(icon('more'));
+    li.append(thumb, text, more);
+    const fix = error?.code === 'VERIFY' && !isOwn(x.id) ? button('Open on TeraBox', () => call('verify', { id: x.id }))
+      : error?.code === 'LOGIN' ? button('Sign in', signIn)
+      : error && error.code !== 'GONE' ? button('Try again', () => scan(x)) : null;
+    if (fix) { fix.className = 'fix'; li.append(fix); }
     return li;
   }));
-  $('account').textContent = signedInNow ? 'Signed in. Shared files play as this account.'
-    : 'TeraBox may only play files for signed-in visitors. Being signed in to the TeraBox app does not count: sign in here too, with your TeraBox email or phone number and password. Google sign-in usually does not work inside apps.';
+  $('account').textContent = signedInNow ? 'You are signed in.'
+    : 'TeraBox often plays files only for people who are signed in. Use your TeraBox email or phone number and password. Google sign-in usually does not work inside apps.';
   $('signed-out').hidden = signedInNow;
+  $('own-go').hidden = !signedInNow;
   $('logout').hidden = !signedInNow;
 }
 function button(label, run) {
@@ -185,6 +223,17 @@ function button(label, run) {
   b.onclick = run;
   return b;
 }
+
+const MINE = { label: 'My TeraBox', path: '/' };
+$('own-go').onclick = () => { show('folders'); openFolder([MINE]); };
+$('add-folder').onclick = () => {
+  const { label, path } = trail.at(-1);
+  const x = { id: path, name: label };
+  sources.push(x);
+  saveSources();
+  show('all');
+  scan(x);
+};
 
 // ---------- optional sign-in ----------
 async function signIn() {
@@ -201,7 +250,8 @@ function signedIn() {
   if (current && !$('message').hidden) play(current);
   refreshAll();
 }
-$('logout').onclick = async () => { await call('logout'); signedInNow = false; drawSources(); };
+$('logout').onclick = () => menu('Sign out of TeraBox?', [['Sign out', signOut]]);
+const signOut = async () => { await call('logout'); signedInNow = false; drawSources(); };
 
 // ---------- folders ----------
 async function openFolder(to) {
@@ -209,43 +259,46 @@ async function openFolder(to) {
   trail = to;
   entries = [];
   $('filter').value = '';
-  drawCrumbs();
+  $('scroll').scrollTop = 0;
+  setTitle(trail.at(-1)?.label || 'Folders', trail.length > 0);
   if (!trail.length) {
     entries = sources.map((x) => ({ name: x.name, path: root(x.id), isDir: true, kind: 'folder' }));
-    if (signedInNow) entries.push({ name: 'My TeraBox', path: '/', isDir: true, kind: 'folder' });
+    if (signedInNow) entries.push({ name: MINE.label, path: MINE.path, isDir: true, kind: 'folder' });
     return render();
   }
   render();
   $('status').textContent = 'Loading…';
+  $('empty-go').hidden = true;
   const { value, error } = await call('list', { dir: trail.at(-1).path });
   if (id !== loadId) return;
   if (error) { $('status').textContent = error.message; return; }
   entries = value.map((f) => ({ ...f, kind: kindOf(f) }));
   render();
 }
-function drawCrumbs() {
-  $('crumbs').replaceChildren(...[{ label: 'Sources' }, ...trail].flatMap((t, i) => {
-    const b = button(t.label, () => openFolder(trail.slice(0, i)));
-    if (!i) return [b];
-    const sep = document.createElement('span');
-    sep.textContent = '/';
-    return [sep, b];
-  }));
-}
-
 // ---------- menu ----------
-/** Shows choices: [[label, run], ...]. Every choice closes the menu first. */
+/** Shows choices: [[label, run, chosen], ...]. Every choice closes the menu first. */
 function menu(title, items) {
   $('menu-title').textContent = title;
   $('menu-name').hidden = true;
-  $('menu-items').replaceChildren(...items.map(([label, run]) => {
+  $('menu-items').replaceChildren(...items.map(([label, run, chosen]) => {
     const b = button(label, () => { $('menu').close(); run(); });
     b.type = 'button';
+    if (chosen) b.setAttribute('aria-pressed', true);
     return b;
   }));
   $('menu-form').onsubmit = (e) => e.preventDefault();
   if (!$('menu').open) $('menu').showModal();
 }
+/** A button that offers the options of a hidden select. */
+function picker(id, select, title) {
+  $(id).onclick = () => menu(title, [...$(select).options].map((o) => [o.text, () => {
+    $(select).value = o.value;
+    $(select).dispatchEvent(new Event('change'));
+  }, o.selected]));
+}
+picker('sort-go', 'sort', 'Sort by');
+picker('speed-go', 'speed', 'Speed');
+picker('quality-go', 'quality', 'Video quality');
 function askName(title, value, done) {
   menu(title, []);
   $('menu-name').hidden = false;
@@ -269,15 +322,13 @@ $('menu').onclick = (e) => { if (e.target === $('menu')) $('menu').close(); }; /
 async function savePlaylists() {
   const { error } = await call('playlists', { list: JSON.stringify(playlists) });
   if (view === 'playlists') openPlaylist(openList);
-  if (error) $('status').textContent = `Could not save the playlist. ${error.message}`;
+  if (error) toast(`Could not save the playlist. ${error.message}`);
 }
 function openPlaylist(list) {
   openList = list;
   $('filter').value = '';
-  const home = button('Playlists', () => openPlaylist(null));
-  const sep = document.createElement('span');
-  sep.textContent = '/';
-  $('crumbs').replaceChildren(home, ...(list ? [sep, button(list.name, () => {})] : []));
+  $('scroll').scrollTop = 0;
+  setTitle(list ? list.name : 'Playlists', Boolean(list));
   if (list) {
     // Prefer the latest details, but keep files whose source was removed.
     const latest = new Map(sources.flatMap((x) => library[x.id] || []).map((f) => [f.path, f]));
@@ -295,7 +346,9 @@ function newPlaylist(files = []) {
 }
 function addTo(list, files) {
   const have = new Set(list.files.map((f) => f.path));
-  list.files.push(...files.filter((f) => !have.has(f.path)));
+  const fresh = files.filter((f) => !have.has(f.path));
+  list.files.push(...fresh);
+  if (files.length) toast(fresh.length ? `Added to ${list.name}` : `Already in ${list.name}`);
   savePlaylists();
 }
 function choosePlaylist(files) {
@@ -324,18 +377,20 @@ function fileMenu(f) {
   menu(f.name, items);
 }
 $('new-list').onclick = () => newPlaylist();
-$('add-all').onclick = () => choosePlaylist(shown.filter(isPlayable));
-$('rename-list').onclick = () => {
-  const list = openList;
-  askName('Rename playlist', list.name, (name) => { list.name = name; savePlaylists(); });
-};
-$('delete-list').onclick = () => {
-  const list = openList;
-  menu(`Delete "${list.name}"?`, [['Delete playlist', () => {
-    playlists = playlists.filter((p) => p !== list);
-    openList = null;
-    savePlaylists();
-  }]]);
+$('more').onclick = () => {
+  const list = view === 'playlists' && openList, files = shown.filter(isPlayable);
+  menu($('title').textContent, [
+    ...(files.length && view !== 'playlists' ? [['Add all to playlist…', () => choosePlaylist(files)]] : []),
+    ...(list ? [
+      ['Rename', () => askName('Rename playlist', list.name, (name) => { list.name = name; savePlaylists(); })],
+      ['Delete', () => menu(`Delete "${list.name}"?`, [['Delete playlist', () => {
+        playlists = playlists.filter((p) => p !== list);
+        openList = null;
+        savePlaylists();
+      }]])],
+    ] : []),
+    ...(list ? [] : [['New playlist…', () => newPlaylist()]]),
+  ]);
 };
 
 // ---------- media list ----------
@@ -346,22 +401,33 @@ function render() {
     newest: (a, b) => b.modified - a.modified,
     largest: (a, b) => b.size - a.size,
   }[$('sort').value];
-  const files = view === 'all' ? sources.flatMap((x) => library[x.id] || []) : entries;
-  shown = files.filter((f) => f.kind && f.name.toLowerCase().includes(term))
+  // Sources can overlap, such as a folder and one inside it, so list each file once.
+  const files = view === 'all' ? [...new Map(sources.flatMap((x) => library[x.id] || []).map((f) => [f.path, f])).values()] : entries;
+  const kinds = new Set(files.map((f) => f.kind).filter(Boolean));
+  $('types').hidden = view !== 'all' || kinds.size < 2;
+  if ($('types').hidden || !kinds.has(type)) type = '';
+  for (const b of $('types').children) {
+    b.hidden = Boolean(b.dataset.type) && !kinds.has(b.dataset.type);
+    b.setAttribute('aria-pressed', b.dataset.type === type);
+  }
+  shown = files.filter((f) => f.kind && (!type || f.kind === type) && f.name.toLowerCase().includes(term))
     .sort((a, b) => (view === 'playlists' ? 0 : Boolean(b.isDir) - Boolean(a.isDir) || order(a, b)));
   $('files').replaceChildren(...shown.map(row));
   const media = shown.filter((f) => !f.isDir).length;
-  $('play-all').disabled = !shown.some(isPlayable);
-  $('add-all').hidden = view === 'playlists' || !shown.some(isPlayable);
-  $('sort').hidden = view === 'playlists'; // these keep the order you give them
+  $('play-row').hidden = !shown.some(isPlayable);
+  $('tools').hidden = !files.length;
+  const open = view === 'folders' && trail.at(-1)?.path;
+  $('add-folder').hidden = !open || !isOwn(open) || sources.some((x) => x.id === open);
+  $('sort-go').hidden = view === 'playlists'; // these keep the order you give them
   $('new-list').hidden = view !== 'playlists' || Boolean(openList);
-  $('rename-list').hidden = $('delete-list').hidden = view !== 'playlists' || !openList;
+  $('empty-go').hidden = shown.length > 0 || sources.length > 0 || view === 'playlists';
+  $('status').classList.toggle('empty', !shown.length);
   $('status').textContent = shown.length && !media ? ''
-    : shown.length ? `${media} media file${media === 1 ? '' : 's'}`
+    : shown.length ? count(media, 'file')
     : term ? 'Nothing matches that search.'
-      : view === 'playlists' ? (openList ? 'Empty. Use the ⋮ button beside any song or video to add it here.' : 'No playlists yet.')
-      : !sources.length ? 'Add a TeraBox folder link in Sources to begin.'
-      : view === 'all' && sources.some((x) => progress[x.id]?.busy) ? 'Looking for media…' : 'No media here.';
+      : view === 'playlists' ? (openList ? 'This playlist is empty. Tap ⋮ beside any song or video to add it.' : 'Make a playlist, then tap ⋮ beside any song or video to add it.')
+      : !sources.length ? 'Add a TeraBox folder and everything in it shows up here.'
+      : view === 'all' && sources.some((x) => progress[x.id]?.busy) ? 'Looking for media…' : 'No music, videos or pictures here.';
 }
 function row(f) {
   const li = document.createElement('li');
@@ -370,8 +436,8 @@ function row(f) {
   b.dataset.path = f.path;
   b.classList.toggle('current', f.path === current?.path);
   const thumb = document.createElement('span');
-  thumb.className = 'thumb';
-  thumb.textContent = f.kind;
+  thumb.className = f.isDir ? 'thumb folder' : 'thumb';
+  thumb.append(icon(f.kind));
   if (f.thumb && !f.isDir) {
     const img = new Image();
     img.loading = 'lazy';
@@ -386,14 +452,15 @@ function row(f) {
   name.textContent = f.name;
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = f.list ? `${f.list.files.length} file${f.list.files.length === 1 ? '' : 's'}` : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name].filter(Boolean).join(' · ');
+  meta.textContent = f.list ? count(f.list.files.length, 'file') : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name].filter(Boolean).join(' · ');
   text.append(name, meta);
   b.append(thumb, text);
   b.onclick = () => (f.list ? openPlaylist(f.list) : f.isDir ? openFolder([...trail, { label: f.name, path: f.path }]) : playFrom(f));
   li.append(b);
   if (isPlayable(f)) {
-    const more = button('⋮', () => fileMenu(f));
-    more.className = 'more';
+    const more = button('', () => fileMenu(f));
+    more.append(icon('more'));
+    more.className = 'icon more';
     more.setAttribute('aria-label', `Options for ${f.name}`);
     li.append(more);
   }
@@ -401,10 +468,12 @@ function row(f) {
 }
 $('filter').addEventListener('input', render);
 $('sort').addEventListener('change', render);
-$('play-all').addEventListener('click', () => {
+$('play-all').onclick = () => { setShuffle(false); playFrom(shown.find(isPlayable)); };
+$('shuffle-all').onclick = () => {
   const list = shown.filter(isPlayable);
-  playFrom(shuffle ? list[Math.floor(Math.random() * list.length)] : list[0]);
-});
+  setShuffle(true);
+  playFrom(list[Math.floor(Math.random() * list.length)]);
+};
 
 // ---------- queue ----------
 const isSubtitle = (f) => ['srt', 'vtt'].includes(extOf(f.name));
@@ -416,6 +485,7 @@ function playFrom(f) {
   siblings = f.source ? (library[f.source] || []).filter((x) => x.folder === f.folder) : entries;
   history = [];
   play(f);
+  if (f.kind !== 'audio') openPlayer(true);
 }
 function step(delta, automatic = false) {
   if (!current) return;
@@ -454,14 +524,18 @@ function play(f, addToHistory = true) {
   playId++;
   release();
   clearSubtitles();
+  $('stage').dataset.kind = f.kind;
+  $('from').textContent = sources.find((x) => x.id === f.source)?.name || '';
+  $('mini-name').textContent = f.name;
+  $('mini-thumb').replaceChildren(icon(f.kind));
+  $('mini-play').hidden = f.kind === 'image';
   say('');
   $('now').textContent = f.name;
   document.title = `${f.name} – Paata`;
   for (const b of $('files').querySelectorAll('.file')) b.classList.toggle('current', b.dataset.path === f.path);
   $('image').hidden = f.kind !== 'image';
   $('image').removeAttribute('src');
-  $('placeholder').hidden = f.kind === 'video' || f.kind === 'image';
-  $('placeholder').textContent = f.name;
+  $('placeholder').hidden = f.kind !== 'audio';
   if (f.kind === 'image') window.Android?.stopped();
   if (f.kind === 'image') { $('image').alt = f.name; $('image').src = mediaUrl(f.path); return; }
   if (f.kind === 'video') loadSubtitles(f);
@@ -483,16 +557,23 @@ async function explain(id) {
   say('Could not play this file. Checking why…');
   const { error } = await call('check', { path: item.path });
   if (id !== playId) return;
-  if (!error) say(`${item.name} is available, but this phone cannot play its format, or the connection failed.`, 'Try again', () => play(item));
+  if (!error) {
+    const player = video.error ? `player: ${video.error.code} ${video.error.message}` : 'player: no error';
+    const { value, error: failed } = await call('diagnose', { path: item.path, kind: item.kind });
+    if (id !== playId) return;
+    const details = `${failed ? failed.message : value}; ${player}`;
+    console.log(`Paata playback: ${details}`);
+    say(`Could not play this file.\nDetails: ${details}`, 'Try again', () => play(item));
+  }
   else if (error.code === 'LOGIN') say(error.message, 'Sign in', signIn);
-  else if (error.code === 'VERIFY' && item.source) say(error.message, 'Open on TeraBox', () => call('verify', { id: item.source }));
+  else if (error.code === 'VERIFY' && item.source && !isOwn(item.source)) say(error.message, 'Open on TeraBox', () => call('verify', { id: item.source }));
   else say(error.message, 'Try again', () => play(item));
 }
 function tryNext(at) {
   const source = attempts.shift();
   const id = playId;
+  if (!source) return explain(id); // before release(), which would clear video.error
   release();
-  if (!source) return explain(id);
   let failed = false;
   const fail = () => {
     if (failed || id !== playId) return;
@@ -566,7 +647,7 @@ const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen()
 const setVolume = (v) => { video.volume = Math.min(1, Math.max(0, v)); video.muted = false; };
 const nudge = (s) => { if (video.duration) video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + s)); };
 
-$('play').onclick = toggle;
+$('play').onclick = $('mini-play').onclick = toggle;
 video.onclick = () => {
   // In full screen the first tap brings the controls back.
   if (document.fullscreenElement && wasIdle) return;
@@ -575,25 +656,50 @@ video.onclick = () => {
 $('back').onclick = () => nudge(-10);
 $('ahead').onclick = () => nudge(10);
 $('prev').onclick = () => step(-1);
-$('next').onclick = () => step(1);
+$('next').onclick = $('mini-next').onclick = () => step(1);
 $('full').onclick = toggleFull;
 $('subs').onclick = () => showSubtitles($('subs').getAttribute('aria-pressed') !== 'true');
-$('shuffle').onclick = () => { shuffle = !shuffle; history = []; $('shuffle').setAttribute('aria-pressed', shuffle); };
+function setShuffle(on) { shuffle = on; history = []; $('shuffle').setAttribute('aria-pressed', on); }
+$('shuffle').onclick = () => setShuffle(!shuffle);
 $('repeat').onclick = () => {
   repeat = { off: 'all', all: 'one', one: 'off' }[repeat];
-  $('repeat').textContent = `Repeat: ${repeat}`;
+  $('repeat').lastChild.textContent = { off: 'Repeat', all: 'Repeat all', one: 'Repeat one' }[repeat];
+  $('repeat').setAttribute('aria-pressed', repeat !== 'off');
 };
-$('speed').onchange = () => { video.defaultPlaybackRate = video.playbackRate = Number($('speed').value); };
+$('speed').onchange = () => { showChoices(); video.defaultPlaybackRate = video.playbackRate = Number($('speed').value); };
+function showChoices() {
+  for (const id of ['speed', 'quality']) $(`${id}-go`).lastChild.textContent = $(id).selectedOptions[0].text;
+}
 $('quality').onchange = () => {
+  showChoices();
   localStorage.setItem('quality', $('quality').value);
   if (current?.kind === 'video') { playId++; say(''); start(video.currentTime); }
 };
 $('seek').oninput = () => { if (video.duration) video.currentTime = ($('seek').value / 1000) * video.duration; };
 
 const syncPlay = () => {
-  $('play').textContent = video.paused ? '▶\ufe0e' : '⏸\ufe0e';
-  $('play').setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+  for (const id of ['play', 'mini-play']) {
+    setIcon(id, video.paused ? 'play' : 'pause');
+    $(id).setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+  }
 };
+/** The small player's second line: trouble, loading, or where the file is from. */
+function syncMini() {
+  const trouble = !$('message').hidden, busy = document.body.classList.contains('busy');
+  $('mini-meta').textContent = trouble ? 'Could not play. Tap for details.' : busy ? 'Loading…' : $('from').textContent || (current?.kind === 'image' ? 'Picture' : 'Tap for controls');
+  $('mini-meta').classList.toggle('error', trouble);
+}
+function setBusy(on) { document.body.classList.toggle('busy', on); syncMini(); }
+for (const e of ['loadstart', 'waiting', 'seeking']) video.addEventListener(e, () => setBusy(!video.paused));
+for (const e of ['playing', 'pause', 'seeked', 'emptied', 'error']) video.addEventListener(e, () => setBusy(false));
+function openPlayer(on) {
+  if (!on && document.fullscreenElement) document.exitFullscreen();
+  $('stage').classList.toggle('open', on);
+  $('shell').inert = on;
+}
+$('mini-open').onclick = () => openPlayer(true);
+$('collapse').onclick = () => openPlayer(false);
+$('now-more').onclick = () => { if (current && isPlayable(current)) choosePlaylist([current]); };
 video.addEventListener('play', syncPlay);
 video.addEventListener('emptied', syncPlay);
 video.addEventListener('pause', () => { syncPlay(); rememberPosition(); });
@@ -604,7 +710,9 @@ video.addEventListener('volumechange', () => {
 const syncTime = () => {
   $('elapsed').textContent = clock(video.currentTime);
   $('total').textContent = clock(video.duration);
-  $('seek').value = video.duration ? (video.currentTime / video.duration) * 1000 : 0;
+  const done = video.duration ? video.currentTime / video.duration : 0;
+  $('seek').value = done * 1000;
+  $('mini-bar').style.transform = `scaleX(${done})`;
 };
 for (const e of ['timeupdate', 'durationchange', 'emptied']) video.addEventListener(e, syncTime);
 setInterval(() => { if (!video.paused) rememberPosition(); }, 5000);
@@ -635,6 +743,7 @@ for (const e of ['loadedmetadata', 'durationchange', 'playing', 'pause', 'seeked
 // The back button goes up a folder, then to All media; false sends the app to the background.
 window.goBack = () => {
   if ($('menu').open) { $('menu').close(); return true; }
+  if ($('stage').classList.contains('open')) { openPlayer(false); return true; }
   if (view === 'all') return false;
   if (view === 'playlists' && openList) { openPlaylist(null); return true; }
   if (view === 'folders' && trail.length) openFolder(trail.slice(0, -1)); else show('all');
@@ -645,8 +754,9 @@ window.goBack = () => {
 (async () => {
   video.volume = Number(localStorage.getItem('volume') ?? 1);
   $('quality').value = localStorage.getItem('quality') || 'auto';
+  showChoices();
   const { value, error } = await call('state');
-  if (error) return say(error.message);
+  if (error) { show('all'); $('status').textContent = error.message; return; }
   sources = value.sources;
   playlists = value.playlists;
   signedInNow = value.signedIn;

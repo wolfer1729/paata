@@ -41,7 +41,7 @@ public final class MainActivity extends Activity implements Platform {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         web = new PlayerWebView(this);
-        web.setBackgroundColor(0xFF14161A);
+        web.setBackgroundColor(0xFF121317);
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);

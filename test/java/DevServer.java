@@ -9,7 +9,21 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Runs the app's server on a computer; signing in just grants the fake cookie. */
 final class DevServer {
+    /** The sign-in must reach TeraBox's own hosts and nobody else. */
+    private static void checkCookies() throws Exception {
+        Platform p = (Platform) java.lang.reflect.Proxy.newProxyInstance(DevServer.class.getClassLoader(), new Class<?>[] {Platform.class},
+                (proxy, m, a) -> String.valueOf(a[0]).startsWith("https://www.1024terabox.com") ? "lang=en; ndus=me" : null);
+        TeraBox box = new TeraBox(p, "https://www.1024terabox.com");
+        for (String u : new String[] {"https://d.terabox.com/f", "https://d.1024terabox.com/f", "https://d.terabox.app/f"}) {
+            if (!"ndus=me".equals(box.cookiesFor(u))) throw new AssertionError("no sign-in sent to " + u);
+        }
+        for (String u : new String[] {"http://d.terabox.com/f", "https://evilterabox.com/f", "https://terabox.com.evil.net/f", "https://cdn.example.com/f?terabox.com"}) {
+            if (box.cookiesFor(u) != null) throw new AssertionError("sign-in leaked to " + u);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        checkCookies();
         String host = args[0];
         Map<String, String> store = new ConcurrentHashMap<>();
         String[] cookie = {null};
