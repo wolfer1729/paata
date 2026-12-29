@@ -247,7 +247,7 @@ async function run(url) {
     await until('signed in, and details read', `signedInNow && Object.keys(tags).length === 2 && !readingTags && !Object.values(progress).some((p) => p.busy)`);
   };
   if (PART === 'main') await mainPart();
-  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await sliding(); await ownFiles(); }
+  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await sliding(); await leavingOut(); await ownFiles(); }
   if (PART === 'lists') { await begin(['songsAAAA', 'filmsBBBB']); await listsAndSaving(); }
   console.log('All checks passed');
 
@@ -306,6 +306,52 @@ async function run(url) {
     await js('window.fetch = realFetch; video.pause(); release(); 0');
     await until('ready for the next checks', calm);
     win.webContents.debugger.detach();
+  }
+
+  /** Taking folders out of All media, and putting them back. */
+  async function leavingOut() {
+    const press = (id) => js(`document.getElementById('${id}').click()`);
+    const offers = (id) => `!document.getElementById('${id}').hidden && document.getElementById('${id === 'add-folder' ? 'remove-folder' : 'add-folder'}').hidden`;
+    const media = (list) => `(show('all'), ${names} === '${list}')`;
+    const calm = `!Object.values(progress).some((p) => p.busy) && !readingTags`;
+    const openCd = async () => { await tab('folders'); await click('Album'); await until('link opens', `${names} === 'Album'`); await click('Album'); await until('folder opens', `${names} === 'CD2|one.mp3'`); };
+    await until('all media at first', media('Film.mp4|one.mp3|two.mp3'));
+    await openCd(); await click('CD2');
+    await until('offers to remove a folder inside a link', `${names} === 'two.mp3' && ${offers('remove-folder')}`);
+    await shot('remove-folder'); await fits('Folder in All media');
+    await press('remove-folder');
+    await until('stays in the folder and offers to put it back', `view === 'folders' && ${names} === 'two.mp3' && ${offers('add-folder')}`);
+    await until('All media leaves the folder out', media('Film.mp4|one.mp3'));
+    await tab('albums'); await until('Music leaves it out too', `document.querySelector('#files .meta').textContent === '1 song'`);
+    await openCd();
+    await until('marks the folder', `document.querySelector('#files .meta').textContent === 'Folder · not in All media' && ${offers('remove-folder')}`);
+    await tab('sources'); await until('Sources tell how much is left out', `/2 files · 1 not in All media/.test(document.getElementById('sources').innerText)`);
+    win.webContents.reload(); await quiet();
+    await until('remembers it after a restart', `started && hidden.length === 1 && ${calm} && ${media('Film.mp4|one.mp3')}`);
+    await openCd(); await click('CD2'); await until('opened', offers('add-folder')); await press('add-folder');
+    await until('puts it back', `view === 'all' && !hidden.length && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
+
+    await tab('folders'); await click('Album'); await until('whole link opens', `${names} === 'Album' && ${offers('remove-folder')}`);
+    await press('remove-folder');
+    await until('removes a whole link, but keeps it in Sources', `${media('Film.mp4')} && sources.length === 4`);
+    await tab('folders'); await click('Album'); await until('link still opens', `${names} === 'Album'`); await click('Album');
+    await until('no way to show part of a removed link', `${names} === 'CD2|one.mp3' && document.getElementById('add-folder').hidden && document.getElementById('remove-folder').hidden`);
+    await tab('sources'); await until('says so in Sources', `/2 files · not in All media/.test(document.getElementById('sources').innerText)`);
+    await more('Album'); await pick('Show in All media');
+    await until('puts a link back from Sources', `view === 'all' && ${names} === 'Film.mp4|one.mp3|two.mp3'`);
+
+    const openShows = async () => { await tab('folders'); await click('My TeraBox'); await until('own folder', `${names} === 'Shows'`); await click('Shows'); await until('own files', `${names}.includes('song.mp3')`); };
+    await openShows(); await press('add-folder');
+    await until('adds an own folder', `sources.length === 5 && ${calm} && ${names}.includes('song.mp3')`);
+    await openShows(); await press('remove-folder');
+    await until('removes it again', `${media('Film.mp4|one.mp3|two.mp3')} && sources.length === 4`);
+    await tab('folders'); await click('My TeraBox'); await until('top folder', `${names} === 'Shows' && ${offers('add-folder')}`); await press('add-folder');
+    await until('adds everything', `sources.length === 5 && ${calm} && ${names}.includes('song.mp3')`);
+    await openShows(); await press('remove-folder');
+    await until('leaves out a folder of an added folder', `${media('Film.mp4|one.mp3|two.mp3')} && sources.length === 5 && hidden.join() === '/Shows'`);
+    await tab('sources'); await more('My TeraBox'); await pick('Remove');
+    await until('forgets it with its source', `sources.length === 4 && !hidden.length`);
+    assert.deepEqual((await js(`call('state')`)).value.hidden, []);
   }
 
   async function mainPart() {

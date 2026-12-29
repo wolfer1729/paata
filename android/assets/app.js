@@ -23,6 +23,7 @@ const mediaUrl = (path) => `media?path=${encodeURIComponent(path)}`;
 let view = 'all';
 let type = '';          // kind shown in All media, or '' for every kind
 let sources = [];      // [{ id, name }]; id is a share link's id, or a folder path in the user's own TeraBox
+let hidden = [];       // folders inside the sources that All media and Music leave out
 let library = {};      // source id -> its files, kept between visits
 const progress = {};   // source id -> { busy, error }
 let signedInNow = false;
@@ -136,6 +137,25 @@ $('empty-go').onclick = () => show('sources');
 // ---------- sources ----------
 const isOwn = (id) => id.startsWith('/');
 const root = (id) => (isOwn(id) ? id : `share:${id}:/`);
+const inside = (path, folder) => path === folder || path.startsWith(folder.endsWith('/') ? folder : `${folder}/`);
+/** Whether a folder of this source is left out. One added by itself inside a left-out folder still counts, as its own source. */
+const leftOut = (folder, source) => hidden.some((h) => inside(h, root(source.id)) && inside(folder, h));
+const inAllMedia = (folder) => sources.some((x) => inside(folder, root(x.id)) && !leftOut(folder, x));
+const filesOf = (x) => (library[x.id] || []).filter((f) => !leftOut(f.folder, x));
+/** Everything in All media. Sources can overlap, such as a folder and one inside it, so each file comes once. */
+const allMedia = () => [...new Map(sources.flatMap(filesOf).map((f) => [f.path, f])).values()];
+function saveHidden() {
+  hidden = hidden.filter((h) => sources.some((x) => inside(h, root(x.id))));
+  return call('hidden', { list: JSON.stringify(hidden) });
+}
+function dropSource(x) {
+  sources = sources.filter((o) => o !== x);
+  delete library[x.id];
+  delete progress[x.id];
+  saveSources();
+  saveHidden();
+  saveLibrary();
+}
 const saveSources = () => call('sources', { list: JSON.stringify(sources) });
 const saveLibrary = () => { try { localStorage.setItem('library', JSON.stringify(library)); } catch {} }; // too big: rebuilt next time
 
@@ -208,19 +228,13 @@ function drawSources() {
     name.textContent = x.name;
     const meta = document.createElement('span');
     const { busy, error } = progress[x.id] || {};
-    const files = (library[x.id] || []).filter((f) => f.kind).length;
+    const files = (library[x.id] || []).filter((f) => f.kind).length, out = files - filesOf(x).filter((f) => f.kind).length;
+    const allOut = leftOut(root(x.id), x);
     meta.className = error ? 'error' : 'meta';
-    meta.textContent = error ? error.message : `${busy ? 'Looking for media… ' : ''}${count(files, 'file')}`;
+    meta.textContent = error ? error.message : `${busy ? 'Looking for media… ' : ''}${count(files, 'file')}${allOut ? ' · not in All media' : out ? ` · ${out} not in All media` : ''}`;
     text.append(name, meta);
-    const remove = ['Remove', () => {
-      sources = sources.filter((o) => o !== x);
-      delete library[x.id];
-      delete progress[x.id];
-      saveSources();
-      saveLibrary();
-      drawSources();
-    }];
-    const more = button('', () => menu(x.name, [['Refresh', () => scan(x)], remove]));
+    const remove = ['Remove', () => { dropSource(x); drawSources(); }];
+    const more = button('', () => menu(x.name, [['Refresh', () => scan(x)], ...(allOut ? [['Show in All media', () => { showFolder(root(x.id), x.name); }]] : []), remove]));
     more.className = 'icon';
     more.setAttribute('aria-label', `Options for ${x.name}`);
     more.append(icon('more'));
@@ -247,14 +261,31 @@ function button(label, run) {
 
 const MINE = { label: 'My TeraBox', path: '/' };
 $('own-go').onclick = () => { show('folders'); openFolder([MINE]); };
-$('add-folder').onclick = () => {
-  const { label, path } = trail.at(-1);
-  const x = { id: path, name: label };
+/** Puts a folder in All media: one that was left out, or else a new source. */
+function showFolder(path, name) {
+  hidden = hidden.filter((h) => h !== path);
+  if (inAllMedia(path)) {
+    saveHidden();
+    show('all');
+    readTags();
+    return;
+  }
+  const x = { id: path, name };
   sources.push(x);
   saveSources();
   show('all');
   scan(x).then(readTags);
-};
+}
+/** Takes a folder out of All media. A link stays in Sources, so that it can be put back. */
+function removeFolder(path) {
+  const own = sources.find((x) => x.id === path);
+  if (own) dropSource(own);
+  if (inAllMedia(path)) { hidden.push(path); saveHidden(); }
+  toast('Removed from All media. It is still on TeraBox.');
+  render();
+}
+$('add-folder').onclick = () => { const { label, path } = trail.at(-1); showFolder(path, label); };
+$('remove-folder').onclick = () => removeFolder(trail.at(-1).path);
 
 // ---------- upload, on TeraBox's own page: it refuses uploads from anything else ----------
 let uploadTo = '';
@@ -266,7 +297,6 @@ $('upload').onclick = async () => {
 /** The app calls this when that page closes. */
 async function uploadEnded() {
   if (view === 'folders' && trail.length) openFolder(trail);
-  const inside = (a, b) => a === b || a.startsWith(b === '/' ? b : `${b}/`);
   for (const x of sources.filter((o) => isOwn(o.id) && (inside(uploadTo, o.id) || inside(o.id, uploadTo)))) await scan(x);
   readTags();
 }
@@ -333,7 +363,7 @@ async function openFolder(to) {
   render();
 }
 // ---------- albums, from the details inside each song ----------
-const allAudio = () => [...new Map(sources.flatMap((x) => library[x.id] || []).filter((f) => f.kind === 'audio').map((f) => [f.path, f])).values()];
+const allAudio = () => allMedia().filter((f) => f.kind === 'audio');
 /** Music sites often add their address to titles and albums. */
 function clean(text) {
   const site = /[\s\-–|~:_([{]*\b(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.(?:com|co\.in|co|in|info|net|org|me|fm|mobi|io|cc|pro|biz|online|site|live|xyz|ws|pk|guru|link|club)\b\/?[\s)\]}]*/gi;
@@ -830,8 +860,7 @@ function render() {
     newest: (a, b) => b.modified - a.modified,
     largest: (a, b) => b.size - a.size,
   }[$('sort').value];
-  // Sources can overlap, such as a folder and one inside it, so list each file once.
-  const files = view === 'all' ? [...new Map(sources.flatMap((x) => library[x.id] || []).map((f) => [f.path, f])).values()] : entries;
+  const files = view === 'all' ? allMedia() : entries;
   const kinds = new Set(files.map((f) => f.kind).filter(Boolean));
   $('types').hidden = view !== 'all' || kinds.size < 2;
   if ($('types').hidden || !kinds.has(type)) type = '';
@@ -846,7 +875,8 @@ function render() {
   $('tools').hidden = !files.length;
   const open = view === 'folders' && trail.at(-1)?.path;
   $('upload').hidden = !open || !isOwn(open);
-  $('add-folder').hidden = !open || !isOwn(open) || sources.some((x) => x.id === open);
+  $('remove-folder').hidden = !open || !inAllMedia(open);
+  $('add-folder').hidden = !open || inAllMedia(open) || !(isOwn(open) || hidden.includes(open)); // part of a link can only be put back
   $('sort-go').hidden = view === 'playlists' || Boolean(album); // these keep the order you give them
   drawStatus();
   $('new-list').hidden = view !== 'playlists' || Boolean(openList);
@@ -894,7 +924,7 @@ function row(f) {
   name.textContent = titleOf(f);
   const meta = document.createElement('span');
   meta.className = 'meta';
-  meta.textContent = f.album ? count(f.album.files.length, 'song') : f.list ? count(f.list.files.length, 'file') : f.isDir ? 'Folder' : [f.duration && clock(f.duration), bytes(f.size), view === 'albums' && groupBy !== 'artist' || view === 'all' && $('sort').value === 'artist' ? tags[f.path]?.artist : tags[f.path]?.album || (view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name)].filter(Boolean).join(' · ');
+  meta.textContent = f.album ? count(f.album.files.length, 'song') : f.list ? count(f.list.files.length, 'file') : f.isDir ? (sources.some((x) => leftOut(f.path, x)) && !inAllMedia(f.path) ? 'Folder · not in All media' : 'Folder') : [f.duration && clock(f.duration), bytes(f.size), view === 'albums' && groupBy !== 'artist' || view === 'all' && $('sort').value === 'artist' ? tags[f.path]?.artist : tags[f.path]?.album || (view === 'all' && sources.length > 1 && sources.find((x) => x.id === f.source)?.name)].filter(Boolean).join(' · ');
   if (isPlayable(f)) { const mark = document.createElement('span'); mark.className = 'mark'; drawMark(mark, f.path); meta.prepend(mark); }
   text.append(name, meta);
   b.append(thumb, text);
@@ -1235,7 +1265,7 @@ async function begin() {
   started = true;
   sources = value.sources;
   playlists = value.playlists;
-  ({ favourites, recent } = value);
+  ({ favourites, recent, hidden } = value);
   useSaved(value);
   signedInNow = value.signedIn;
   $('version').textContent = `You have Paata ${value.version}.`;

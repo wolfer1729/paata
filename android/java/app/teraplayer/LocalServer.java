@@ -228,6 +228,7 @@ final class LocalServer {
                             .put("hosts", new JSONArray(java.util.Arrays.asList(hosts)))
                             .put("version", platform.version())
                             .put("sources", new JSONArray(platform.get("sources", "[]")))
+                            .put("hidden", new JSONArray(platform.get("hidden", "[]")))
                             .put("playlists", new JSONArray(platform.get("playlists", "[]")))
                             .put("favourites", new JSONArray(platform.get("favourites", "[]")))
                             .put("recent", new JSONArray(platform.get("recent", "[]")))
@@ -236,7 +237,7 @@ final class LocalServer {
                             .put("signedIn", cookies != null && cookies.contains("ndus="));
                     break;
                 case "list": value = api.list(q.get("dir")); break;
-                case "sources": case "playlists": case "favourites": case "recent":
+                case "sources": case "hidden": case "playlists": case "favourites": case "recent":
                     platform.put(name, new JSONArray(q.get("list")).toString());
                     break;
                 case "save": if (saver.add(new JSONArray(q.get("list")))) pool.execute(saver::work); break;

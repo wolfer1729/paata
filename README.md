@@ -26,6 +26,7 @@ Signing in is optional, but TeraBox may only play shared files for signed-in vis
 - For a link with a password, or when TeraBox wants a human check, press **Open on TeraBox**, finish there, then go back.
 - Shared files play in original quality, so formats the phone cannot decode will not play.
 - When signed in, your own files are under **Folders > My TeraBox**, where TeraBox's converted streams are used too. Open a folder there and press **Show this folder in All media** to add it as a source.
+- To leave a folder out of All media and Music, open it under **Folders** and press **Remove this folder from All media**. This works for a whole link or any folder inside one. Nothing is deleted from TeraBox, and **Show this folder in All media** puts it back.
 - Playback continues with the screen off or in another app, with controls on the lock screen. Swipe the app away from recent apps to stop it.
 - If the phone stops it after a while, set the app's battery use to unrestricted in Android settings.
 - Videos resume where you stopped.
