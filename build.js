@@ -31,10 +31,10 @@ const raw = path.join(out, 'raw.apk'), aligned = path.join(out, 'aligned.apk'), 
 run(tool('aapt2'), ['compile', '--dir', 'android/res', '-o', path.join(out, 'res.zip')]);
 run(tool('aapt2'), ['link', '-o', raw, '-I', androidJar, '--manifest', 'android/AndroidManifest.xml', '-A', 'android/assets',
   '--min-sdk-version', '26', '--target-sdk-version', '34', '--version-name', version,
-  '--version-code', String(major * 10000 + minor * 100 + patch), path.join(out, 'res.zip')]);
+  '--version-code', String(major * 10000 + minor * 100 + patch), '--java', path.join(out, 'gen'), path.join(out, 'res.zip')]);
 const src = 'android/java/app/teraplayer';
 run(java('javac'), ['--release', '8', '-Xlint:-options', '-encoding', 'UTF-8', '-classpath', androidJar, '-d', path.join(out, 'classes'),
-  ...fs.readdirSync(path.join(__dirname, src)).map((f) => `${src}/${f}`)]);
+  ...fs.readdirSync(path.join(__dirname, src)).map((f) => `${src}/${f}`), path.join(out, 'gen', 'app', 'teraplayer', 'R.java')]);
 const classes = path.join(out, 'classes', 'app', 'teraplayer');
 run(java('java'), ['-cp', path.join(tools, 'lib', 'd8.jar'), 'com.android.tools.r8.D8', '--release', '--min-api', '26',
   '--lib', androidJar, '--output', out, ...fs.readdirSync(classes).map((f) => path.join(classes, f))]);

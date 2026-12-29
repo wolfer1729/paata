@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="widget_corner">20dp</dimen>
+    <string name="widget_about">Play, pause and skip your songs. Touch and hold it to change its size.</string>
+</resources>

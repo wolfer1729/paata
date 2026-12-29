@@ -26,7 +26,7 @@ const SHARES = {
   lockedCCC: null,
 };
 const SRT = '1\n00:00:00,000 --> 00:00:09,000\nHello subtitle\n';
-const seen = { ranges: 0, segments: 0, expired: 0, down: false, cut: 0, slow: false, starts: [], release: '1.9.0' };
+const seen = { ranges: 0, segments: 0, expired: 0, down: false, cut: 0, drop: 0, sick: 0, asked: 0, slow: false, starts: [], release: '1.9.0' };
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -74,6 +74,10 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/dl') {
       const p = url.searchParams.get('p');
       if (p.endsWith('.srt')) return res.end(SRT);
+      seen.asked++;
+      if (seen.drop) { seen.drop--; return req.socket.destroy(); }
+      if (seen.sick) { seen.sick--; res.statusCode = 503; return res.end(); }
+      if (p.includes('words')) { res.setHeader('Content-Type', 'audio/mpeg'); return res.end('These are only words. '.repeat(500)); }
       if (p.includes('one.mp3') && !seen.expired) { seen.expired++; res.statusCode = 403; return res.end(); }
       if (p.includes('broken')) { res.setHeader('Content-Type', 'application/json'); res.statusCode = 403; return res.end('{"error_code":31326}'); }
       const data = fs.readFileSync(path.join(MEDIA, /one\.mp3|two\.mp3|tagged/.test(p) ? path.basename(p) : p.endsWith('.mp3') ? 'clip.mp3' : p.endsWith('.png') ? 'pic.png' : 'clip.mp4'));
@@ -198,7 +202,7 @@ async function run(url) {
       assert.ok(Buffer.from(await res.arrayBuffer()).equals(expected), range);
     }
     await js(`{ const by = (n) => Object.values(library).flat().find((f) => f.name === n); queue = [by('two.mp3'), by('Film.mp4'), by('one.mp3')]; play(queue[0]); }`);
-    await until('says when a song needs internet', `/Could not reach/.test(document.getElementById('message-text').textContent)`);
+    await until('says when a song needs internet', `/goes on by itself/.test(document.getElementById('message-text').textContent)`);
     await js('step(1)');
     await until('without internet, goes on to the next saved song', `current.name === 'one.mp3' && video.currentTime > 0.3`);
 
@@ -234,20 +238,40 @@ async function run(url) {
     await until('removes a saved song', `saved.size === 2`);
     for (let i = 0; i < 50 && fs.readdirSync(folder).length !== 2; i++) await wait(100);
     assert.equal(fs.readdirSync(folder).length, 2, 'no leftovers');
+
+    // The widget's play button, with Paata closed and then open
+    win.webContents.reload(); await quiet();
+    await until('started again', `started && !current && recent.length > 1`);
+    await js(`Android.playAsked = () => { const was = window.asked; window.asked = false; return was; }; appShown()`);
+    assert.equal(await js('current'), null, 'opening Paata normally plays nothing');
+    await js('asked = true; appShown()');
+    await until('widget plays the last song again', `current?.path === recent[0].path && queue.length === recent.length && video.currentTime > 0.3`);
+    await js('video.pause(); window.was = playId; asked = true; appShown()');
+    await until('widget goes on with a paused song', 'playId === was && !video.paused');
   }
 
   await js(`window.calls = []; window.Android = { inFront: () => Boolean(window.front), keepScreenOn() {}, nowPlaying: (...a) => calls.push(a), stopped: () => calls.push('stopped') }; 0`);
 
   /** Starts signed in with these links added; the main part checks those steps themselves. */
-  const begin = async (links) => {
+  const begin = async (links, signIn = true) => {
     await until('ready', `document.getElementById('host').options.length > 1`);
     await js(`document.getElementById('links').value = '${links.map((id) => `https://x.com/s/1${id}`).join(' ')}'; document.querySelector('#add-form button').click()`);
     await until('sources added', `sources.length === ${links.length} && !Object.values(progress).some((p) => p.busy)`);
-    await js(`call('login', { host: document.getElementById('host').value }).then(signedIn)`);
-    await until('signed in, and details read', `signedInNow && Object.keys(tags).length === 2 && !readingTags && !Object.values(progress).some((p) => p.busy)`);
+    if (signIn) await js(`call('login', { host: document.getElementById('host').value }).then(signedIn)`);
+    await until('song details read', `signedInNow === ${signIn} && Object.keys(tags).length === 2 && !readingTags && !Object.values(progress).some((p) => p.busy)`);
   };
   if (PART === 'main') await mainPart();
-  if (PART === 'own') { await begin(['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD']); await sliding(); await leavingOut(); await ownFiles(); }
+  const four = ['songsAAAA', 'filmsBBBB', 'lockedCCC', 'goneDDDDD'];
+  if (PART === 'playing') {
+    await begin(four, false);
+    await js(`for (const f of allAudio()) langs[f.path] = 'Telugu'; localStorage.setItem('langs', JSON.stringify(langs)); localStorage.setItem('lastLanguage', 'Telugu'); updateAlbumInfo()`);
+    await playing();
+  }
+  if (PART === 'sliding') { await begin(four); await sliding(); }
+  if (PART === 'trouble') { await begin(four); await trouble(); }
+  if (PART === 'themes') { await begin(['songsAAAA']); await themes(); }
+  if (PART === 'folders') { await begin(four); await leavingOut(); }
+  if (PART === 'own') { await begin(four); await ownFiles(); }
   if (PART === 'lists') { await begin(['songsAAAA', 'filmsBBBB']); await listsAndSaving(); }
   console.log('All checks passed');
 
@@ -255,9 +279,9 @@ async function run(url) {
     win.webContents.debugger.attach();
     const touch = (type, x, y) => win.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     /** Moves a real finger from one point to another. */
-    const slide = async (x1, y1, x2, y2, hold) => {
+    const slide = async (x1, y1, x2, y2, hold, quick) => { // a quick finger does not wait for the page to draw
       await touch('touchStart', x1, y1);
-      for (let i = 1; i <= 10; i++) { await touch('touchMove', x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10); await wait(16); }
+      for (let i = 1; i <= 10; i++) { const sent = touch('touchMove', x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10); if (!quick) await sent; await wait(quick ? 1 : 16); }
       if (hold) await hold();
       await touch('touchEnd');
     };
@@ -289,6 +313,24 @@ async function run(url) {
     await down();
     await until('reloads during music', `reloads === 3 && ${calm}`);
     await until('music goes on without a break', `playId === was[0] && !video.paused && video.currentTime > was[1] + 0.5`);
+    // Sliding the full player down
+    const open = `document.getElementById('stage').classList.contains('open')`, still = `!document.getElementById('stage').style.transform`;
+    await js(`document.getElementById('mini-open').click()`); await until('player opens', open); await wait(300);
+    await slide(180, 300, 180, 370, () => wait(200)); await wait(300);
+    assert.equal(await js(`${open} && ${still} && !video.paused`), true, 'a short slide springs back');
+    await slide(180, 300, 180, 410, () => wait(250), true); await wait(300);
+    assert.equal(await js(`${open} && ${still}`), true, 'a quick slide that stops before letting go springs back');
+    await slide(60, 300, 320, 380); await wait(300);
+    assert.equal(await js(`${open} && ${still}`), true, 'a sideways slide does nothing');
+    const [sx, sy] = await js(`(() => { const r = document.getElementById('seek').getBoundingClientRect(); return [r.x + 40, r.y + r.height / 2]; })()`);
+    await slide(sx, sy, sx + 30, sy + 200); await wait(300);
+    assert.equal(await js(open), true, 'moving the time slider does not close the player');
+    console.log('ok   small and sideways slides leave the player open');
+    await slide(180, 250, 180, 520, async () => { assert.match(await js(`document.getElementById('stage').style.transform`), /translateY\((2[67]\d)/); await shot('sliding'); });
+    await until('sliding the player down closes it, and music goes on', `!${open} && ${still} && playId === was[0] && !video.paused && !document.getElementById('shell').inert`);
+    const [px, py] = await js(`(() => { document.getElementById('mini-open').click(); return new Promise((r) => setTimeout(() => { const b = document.getElementById('play').getBoundingClientRect(); r([b.x + b.width / 2, b.y + b.height / 2]); }, 400)); })()`);
+    await slide(px, py, px, py + 100, null, true); await until('a quick flick closes it too, without pressing the button under the finger', `!${open} && !video.paused`);
+    await wait(300);
     seen.slow = true;
     await click('two.mp3'); await wait(1000);
     assert.equal(await js('video.readyState < 3 && !video.paused'), true, 'the song is stuck');
@@ -306,6 +348,161 @@ async function run(url) {
     await js('window.fetch = realFetch; video.pause(); release(); 0');
     await until('ready for the next checks', calm);
     win.webContents.debugger.detach();
+  }
+
+  /** Songs must start in spite of a bad connection, without the user having to do anything. */
+  async function trouble() {
+    await js(`window.said = []; window.toasts = []; { const a = say, b = toast; say = (text, ...more) => { if (text) said.push(text); a(text, ...more); }; toast = (text) => { toasts.push(text); b(text); }; } 0`);
+    const playing = (name, from = 0) => `current.name === '${name}' && !video.paused && video.currentTime > ${from + 0.4} && document.getElementById('message').hidden`;
+    const quietly = async (label) => { assert.deepEqual(await js('said.splice(0)'), [], label); };
+    seen.expired = 1;
+    await tab('all');
+    seen.drop = 2; await click('two.mp3');
+    await until('starts although the connection dropped twice', playing('two.mp3')); await quietly('says nothing about it');
+    seen.drop = 7; await click('one.mp3');
+    await until('starts although the connection dropped seven times', playing('one.mp3')); await quietly('says nothing about that');
+    assert.equal(seen.drop, 0);
+    seen.sick = 5; await click('two.mp3');
+    await until('starts although TeraBox refused five times', playing('two.mp3')); await quietly('says nothing about refusals');
+    assert.equal(seen.sick, 0);
+
+    // In the middle of a song: only half of it arrives, and then the internet is gone for a while
+    seen.expired = 1; seen.cut = 1; await click('one.mp3');
+    await until('plays the first half', playing('one.mp3'));
+    seen.down = true;
+    await js('video.currentTime = 50; 0');
+    await until('shows that it is loading when the internet is gone in the middle of a song', `document.body.classList.contains('busy') && document.getElementById('mini-meta').textContent === 'Loading…'`);
+    await wait(2500);
+    seen.down = false;
+    await until('and goes on by itself, at the same moment', playing('one.mp3', 49.5)); await quietly('says nothing about a short gap');
+    await js('{ const was = mediaUrl; mediaUrl = (path) => `${was(path)}&n=${Math.random()}`; } 0'); // or the web view plays what it still has in memory
+    seen.down = true;
+    await js('release(); recover(playId, 30); 0'); // what follows when the player itself gives up
+    await until('says that it waits when the gap is long', `/goes on by itself/.test(document.getElementById('message-text').textContent) && !document.getElementById('message').hidden`);
+    await shot('waiting');
+    seen.down = false;
+    await until('and still goes on at the same moment', playing('one.mp3', 29.5)); await js('said = []');
+
+    seen.down = true; await click('two.mp3');
+    await until('says so when there is no internet', `said.some((s) => /goes on by itself/.test(s))`);
+    assert.equal(await js(`document.getElementById('play').getAttribute('aria-label')`), 'Pause', 'still counts as playing');
+    await js(`document.getElementById('play').click()`);
+    assert.equal(await js(`document.getElementById('play').getAttribute('aria-label')`), 'Play');
+    seen.down = false;
+    await until('does not start by itself once paused', `video.readyState > 2 && video.paused && document.getElementById('play').getAttribute('aria-label') === 'Play'`);
+    await js(`document.getElementById('play').click()`); await until('and plays when asked to', playing('two.mp3'));
+
+    // Files that are no music at all
+    await js(`said = []; { const by = (n) => Object.values(library).flat().find((f) => f.name === n), odd = (name) => ({ ...by('one.mp3'), path: '/Shows/' + name, name, source: '/Shows' });
+      queue = [by('two.mp3'), odd('words.mp3'), odd('broken.mp3'), by('one.mp3')]; play(queue[0]); } 0`);
+    await until('plays the first of four', playing('two.mp3'));
+    seen.asked = 0;
+    await js('step(1)');
+    await until('goes on past files that cannot be played', playing('one.mp3'), 25000);
+    assert.deepEqual(await js('toasts.filter((s) => s.startsWith("Skipped")).map((s) => s.split(",")[0])'), ['Skipped words.mp3', 'Skipped broken.mp3']);
+    await quietly('without a message in the way');
+    await js('play(queue[1])');
+    await until('says why when such a file was chosen', `current.name === 'words.mp3' && /Could not play this file.*DEMUXER/s.test(document.getElementById('message-text').textContent)`);
+    await js(`queue = [queue[1]]; play(queue[0]); steppedOn = true; 0`);
+    await until('stops after the last file', `/Could not play this file/.test(document.getElementById('message-text').textContent)`);
+    await js('video.pause(); release(); 0');
+  }
+
+  /** Every theme: words that can be read, whatever the cover, and a layout that fits. */
+  async function themes() {
+    const white = 'e'.repeat(40), black = 'd'.repeat(40);
+    for (const [id, colour] of [[white, '#fff'], [black, '#000']]) {
+      const file = Buffer.from((await js(`(() => { const c = document.createElement('canvas'); c.width = c.height = 176; const g = c.getContext('2d'); g.fillStyle = '${colour}'; g.fillRect(0, 0, 176, 176); return c.toDataURL('image/png'); })()`)).split(',')[1], 'base64');
+      for (const n of [id, `${id}.small`]) fs.writeFileSync(path.join(WORK, 'covers', n), file);
+    }
+    await js(`setInsets(36, 16); window.light = null; Android.lightTheme = (on) => { light = on; }; 0`);
+    await tab('all');
+    await click('one.mp3'); await until('plays', 'video.currentTime > 0.3');
+    await js(`setShuffle(true); video.pause(); favourites = []; 0`);
+    const dress = async (id) => {
+      await js(`tags[current.path].cover = '${id}'; showCurrent(); render(); 0`);
+      await until('cover shown', `document.documentElement.dataset.art === '${id}' && document.getElementById('stage').classList.contains('pictured') && document.querySelector('#placeholder img')?.naturalWidth`);
+    };
+    /** The lowest contrast between words and the picture behind them, with the words themselves made invisible. */
+    const lowest = async (selectors) => {
+      const words = await js(`(() => {
+        const g = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+        return ${JSON.stringify(selectors)}.flatMap((s) => [...document.querySelectorAll(s)].slice(0, 6)).map((e) => {
+          const range = document.createRange(); range.selectNodeContents(e);
+          const r = range.getBoundingClientRect(), box = e.getBoundingClientRect(), style = getComputedStyle(e);
+          g.clearRect(0, 0, 1, 1); g.fillStyle = style.color; g.fillRect(0, 0, 1, 1);
+          return { name: e.id || e.className || e.textContent.trim().slice(0, 20), colour: [...g.getImageData(0, 0, 1, 1).data].slice(0, 3), x: Math.max(r.x, box.x), y: Math.max(r.y, box.y), right: Math.min(r.right, box.right), bottom: Math.min(r.bottom, box.bottom), seen: e.checkVisibility({ visibilityProperty: true }) && document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('body *') && (e.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) || document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2).contains(e)) };
+        }).filter((w) => w.seen && w.right > w.x + 2 && w.bottom > w.y + 2);
+      })()`);
+      const bare = await win.webContents.insertCSS('* { color: transparent !important; caret-color: transparent; transition: none !important; } #seek { opacity: 0; }');
+      await wait(130);
+      const image = await win.webContents.capturePage(), real = image.getSize(), map = image.toBitmap(), scale = real.width / 360;
+      await win.webContents.removeInsertedCSS(bare);
+      const light = ([r, g, b]) => { const f = (v) => ((v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); };
+      let worst = { ratio: 99 };
+      for (const w of words) {
+        const own = light(w.colour);
+        for (let y = Math.ceil(w.y * scale); y < Math.min(real.height, w.bottom * scale); y += 2) for (let x = Math.ceil(w.x * scale); x < Math.min(real.width, w.right * scale); x += 3) {
+          const at = 4 * (y * real.width + x), back = light([map[at + 2], map[at + 1], map[at]]);
+          const ratio = (Math.max(own, back) + .05) / (Math.min(own, back) + .05);
+          if (ratio < worst.ratio) worst = { ratio: Math.round(ratio * 10) / 10, name: w.name };
+        }
+      }
+      return { ...worst, count: words.length };
+    };
+    const ids = await js('THEMES.map(([id]) => id)'), low = [];
+    assert.ok(ids.length === 15 && new Set(ids).size === 15);
+    const look = async (where, selectors, atLeast) => {
+      const found = await lowest(selectors);
+      assert.ok(found.count >= atLeast, `${where}: only ${found.count} words measured`);
+      if (found.ratio < 4.5) low.push(`${where}: ${found.name} ${found.ratio}`);
+      return found.ratio;
+    };
+    const player = ['#now', '#album', '#elapsed', '#total', '#options button span', '#back', '#ahead'];
+    const all = {};
+    for (const cover of [white, black]) {
+      await dress(cover);
+      for (const id of ids) {
+        if (cover === black && !['poster', 'glass', 'midnight', 'chroma'].includes(id)) continue; // the others do not show it behind words
+        await js(`setTheme('${id}'); openPlayer(true)`); await wait(260);
+        const ratios = [await look(`${id} player`, player, 8)];
+        await js('openPlayer(false)'); await tab('all'); await wait(240);
+        ratios.push(await look(`${id} list`, ['#title', '#files .name', '#files .meta', '#status', '#tabs button', '#mini-name', '#mini-meta', '#play-row button', '.chips button'], 14));
+        if (cover === white) {
+          await js("show('settings')"); await wait(60);
+          ratios.push(await look(`${id} settings`, ['#title', '#settings-view h2', '#themes .label', '.card p', '.card button'], 5));
+          await js("document.getElementById('settings-view').scrollTop = 9999; 0"); await wait(60);
+          ratios.push(await look(`${id} settings, lower`, ['#settings-view h2', '.card p', '.card button', '.card label'], 3));
+          await js("document.getElementById('settings-view').scrollTop = 0; 0");
+        }
+        all[id] = Math.min(all[id] || 99, ...ratios);
+      }
+    }
+    for (let hue = 0; hue < 360; hue += 40) { // the theme that takes its colour from the cover
+      await js(`setTheme('chroma'); document.documentElement.style.setProperty('--hue', ${hue}); openPlayer(true)`); await wait(240);
+      await look(`chroma ${hue} player`, player, 8);
+    }
+    await js('openPlayer(false)');
+    assert.deepEqual(low, []);
+    console.log('ok   words can be read in every theme, on a white cover and a black one', JSON.stringify(all));
+
+    await js("show('settings')");
+    await shot('themes'); await fits('Theme chooser');
+    await js(`document.querySelector('#themes [data-pick=paper]').click()`);
+    assert.deepEqual(await js(`[document.documentElement.dataset.theme, light, localStorage.theme, document.querySelector('#themes [aria-checked=true]').textContent, getComputedStyle(document.documentElement).colorScheme]`), ['paper', true, 'paper', 'Paper', 'light']);
+    for (const id of ['midnight', 'vinyl', 'retro']) { await js(`setTheme('${id}'); openPlayer(true)`); await fits(`Player, ${id}`); await js('openPlayer(false)'); }
+    assert.equal(await js('light'), true);
+    await js("setTheme('poster')"); assert.equal(await js('light'), false);
+    // Nothing to press may lie under the phone's own bars
+    for (const open of [false, true]) {
+      await js(`openPlayer(${open})`); await wait(300);
+      assert.deepEqual(await js(`[...document.querySelectorAll('${open ? '#stage' : '#shell'} button')].filter((b) => b.checkVisibility({ visibilityProperty: true })).map((b) => [b, b.getBoundingClientRect()]).filter(([b, r]) => r.width && !b.closest('#scroll, #settings-view') && (r.top < 36 || r.bottom > innerHeight - 16)).map(([b]) => b.id || b.textContent)`), []);
+    }
+    console.log('ok   buttons stay clear of the phone\'s own bars');
+    await js("setTheme('royal')");
+    win.webContents.reload(); await quiet();
+    await until('remembers the theme', `document.documentElement.dataset.theme === 'royal' && document.documentElement.dataset.look === 'tile'`);
+    await js("setTheme('nothing')"); assert.equal(await js('document.documentElement.dataset.theme'), 'poster');
   }
 
   /** Taking folders out of All media, and putting them back. */
@@ -368,6 +565,12 @@ async function run(url) {
     await update(); await until('says when there is no update', says('newest version'));
     seen.release = '1.12.0';
     await update(); await until('finds an update', says('1.12.0 is available'));
+    await js(`document.getElementById('widget-go').click()`); await shot('widget'); await fits('Widget sizes');
+    await js(`Android.addWidget = (size) => { calls.push(size); return size === 'bar'; }; 0`);
+    await pick('Bar: cover, song and buttons');
+    assert.deepEqual(await js(`[calls.pop(), document.getElementById('widget-info').textContent.includes('does not let')]`), ['bar', false]);
+    await js(`document.getElementById('widget-go').click()`); await pick('Small: song and buttons');
+    await until('says how to add a widget when the phone does not let apps do it', `calls.pop() === 'small' && /tap Widgets/.test(document.getElementById('widget-info').textContent)`);
     await shot('settings'); await fits('Settings');
     await update(); await until('explains a failed download', says('could not be downloaded'));
     seen.release = '1.11.0';
@@ -410,6 +613,9 @@ async function run(url) {
     await until('album lists songs in track order', `${names} === 'two.mp3|one.mp3' && document.getElementById('title').textContent === 'Road Movie'`);
     await shot('album'); await fits('Album');
     await until('back returns to the albums', `goBack() && ${names} === 'Road Movie'`);
+  }
+
+  async function playing() {
     await tab('all');
     await until('rows use the small cover', `[...document.querySelectorAll('#files .thumb img')].filter((i) => i.naturalWidth === 176).length === 2`);
     assert.deepEqual(await js(`render(); [...document.querySelectorAll('#files .thumb')].map((t) => t.children.length + t.firstChild.tagName).sort()`), ['1IMG', '1IMG', '1svg'], 'redrawn rows have their picture at once');
@@ -449,6 +655,21 @@ async function run(url) {
     await shot('all');
     await js(`document.getElementById('mini-open').click()`);
     await until('small player opens the full one', `document.getElementById('stage').classList.contains('open')`);
+    // Android puts a grey picture on a video element that has none. The album cover must still be what is seen.
+    const middle = async () => {
+      await wait(500);
+      const size = await js('[innerWidth, innerHeight]'), [x, y] = await js(`(() => { const r = document.getElementById('screen').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      const image = await win.webContents.capturePage(), real = image.getSize(), at = 4 * (Math.round(y * real.height / size[1]) * real.width + Math.round(x * real.width / size[0]));
+      return [...image.toBitmap().subarray(at, at + 3)];
+    };
+    const cover = await middle();
+    await until('puts a blurred cover behind the player', `document.documentElement.style.getPropertyValue('--art').startsWith('url("data:image/png') || document.documentElement.style.getPropertyValue('--art').startsWith('url(data:image/png')`);
+    await js(`{ const c = document.createElement('canvas'); c.width = c.height = 300; const g = c.getContext('2d'); g.fillStyle = '#888'; g.fillRect(0, 0, 300, 300); video.poster = c.toDataURL(); } 0`);
+    assert.deepEqual(await middle(), cover, 'the album cover is not covered');
+    await js(`document.getElementById('stage').dataset.kind = 'video'; 0`);
+    assert.notDeepEqual(await middle(), cover, 'the check above can see such a picture');
+    await js(`document.getElementById('stage').dataset.kind = 'audio'; video.removeAttribute('poster'); 0`);
+    console.log('ok   shows the album cover in the full player');
     await shot('player-audio');
     await fits('Player');
     await js(`video.currentTime = 40`);
@@ -616,12 +837,13 @@ async function runAll() {
   const src = 'android/java/app/teraplayer';
   execFileSync(path.join(jdk, 'bin', 'javac'), ['-nowarn', '-XDignore.symbol.file', '-cp', 'test/lib/json.jar', '-d', 'build/test',
     ...['Platform', 'Tags', 'TeraBox', 'Saver', 'LocalServer'].map((c) => `${src}/${c}.java`), 'test/java/DevServer.java'], { cwd: root, stdio: 'ignore' });
-  const codes = await Promise.all(['main', 'own', 'lists'].map((part) => new Promise((resolve) => {
+  const begun = Date.now();
+  const codes = await Promise.all(['main', 'playing', 'sliding', 'trouble', 'themes', 'folders', 'own', 'lists'].map((part) => new Promise((resolve) => {
     const child = spawn(process.execPath, [__filename], { cwd: root, env: { ...process.env, TEST_PART: part } });
     for (const from of [child.stdout, child.stderr]) {
       require('node:readline').createInterface({ input: from }).on('line', (line) => console.log(`${part}: ${line}`));
     }
-    child.on('close', (code) => resolve(code ?? 1));
+    child.on('close', (code) => { console.log(`${part}: ${Math.round((Date.now() - begun) / 1000)} seconds`); resolve(code ?? 1); });
   })));
   const ok = codes.every((c) => c === 0);
   console.log(ok ? 'All parts passed' : 'FAILED');

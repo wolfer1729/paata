@@ -45,7 +45,7 @@ public final class PlaybackService extends Service {
     private WifiManager.WifiLock wifi;
 
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { control("video.pause()"); }
+        @Override public void onReceive(Context c, Intent i) { control("setPlaying(false)"); }
     };
 
     private static void control(String javascript) {
@@ -65,9 +65,9 @@ public final class PlaybackService extends Service {
         wifi.setReferenceCounted(false);
         session = new MediaSession(this, "Paata");
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { control("video.play()"); }
-            @Override public void onPause() { control("video.pause()"); }
-            @Override public void onStop() { control("video.pause()"); }
+            @Override public void onPlay() { control("setPlaying(true)"); }
+            @Override public void onPause() { control("setPlaying(false)"); }
+            @Override public void onStop() { control("setPlaying(false)"); }
             @Override public void onSkipToNext() { control("step(1)"); }
             @Override public void onSkipToPrevious() { control("step(-1)"); }
             @Override public void onSeekTo(long ms) { control("video.currentTime=" + ms / 1000.0); }
@@ -80,7 +80,7 @@ public final class PlaybackService extends Service {
         String action = intent == null ? null : intent.getAction();
         refresh(); // always, because Android requires the notification promptly
         if ("close".equals(action)) {
-            control("video.pause()");
+            control("setPlaying(false)");
             stopSelf();
         } else if (action != null) {
             control(action);
@@ -117,11 +117,12 @@ public final class PlaybackService extends Service {
                 .setOngoing(t.playing)
                 .setShowWhen(false)
                 .addAction(button(android.R.drawable.ic_media_previous, "Previous", "step(-1)"))
-                .addAction(t.playing ? button(android.R.drawable.ic_media_pause, "Pause", "video.pause()")
-                        : button(android.R.drawable.ic_media_play, "Play", "video.play()"))
+                .addAction(t.playing ? button(android.R.drawable.ic_media_pause, "Pause", "setPlaying(false)")
+                        : button(android.R.drawable.ic_media_play, "Play", "setPlaying(true)"))
                 .addAction(button(android.R.drawable.ic_media_next, "Next", "step(1)"))
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1, 2))
                 .build());
+        PaataWidget.changed(this);
     }
 
     @SuppressWarnings("deprecation")
@@ -137,6 +138,7 @@ public final class PlaybackService extends Service {
 
     @Override public void onDestroy() {
         instance = null;
+        PaataWidget.changed(this);
         unregisterReceiver(unplugged);
         cpu.release();
         wifi.release();

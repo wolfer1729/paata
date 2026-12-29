@@ -58,6 +58,7 @@ final class LocalServer {
     private final ServerSocket socket;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile TeraBox api;
+    private volatile String trouble = ""; // what went wrong the last time a file was asked for
     private final Saver saver;
 
     LocalServer(Platform platform, String... hosts) throws IOException {
@@ -178,7 +179,11 @@ final class LocalServer {
                 case "media":
                     File copy = saver.copy(q.get("path"));
                     if (copy != null) { local(copy, MIME.get(extension(q.get("path"))), range, out); return; }
+                    trouble = "";
                     upstream = box.media(q.get("path"), range);
+                    int got = upstream.getResponseCode();
+                    if (got >= 400) trouble = "HTTP " + got;
+                    else if (TeraBox.isMessage(upstream)) throw new TeraBox.ApiException("API", "TeraBox sent a message instead of the file.");
                     break;
                 case "cover":
                     cover(q.get("id"), q.containsKey("small"), out);
@@ -203,11 +208,13 @@ final class LocalServer {
         } catch (TeraBox.ApiException e) {
             if (upstream != null) upstream.disconnect();
             // hls.js retries 5xx but not 4xx, so a missing quality falls through at once
+            if (path.equals("media")) trouble = e.getMessage();
             int status = "LOGIN".equals(e.code) ? 401 : "NOSTREAM".equals(e.code) || "MISSING".equals(e.code) ? 404 : 502;
             send(out, status, "text/plain; charset=utf-8", e.getMessage());
             return;
         } catch (Exception e) {
             if (upstream != null) upstream.disconnect();
+            if (path.equals("media")) trouble = e.getClass().getSimpleName();
             send(out, 502, "text/plain; charset=utf-8", "Unexpected reply from TeraBox.");
             return;
         }
@@ -250,7 +257,7 @@ final class LocalServer {
                 case "update": value = update(); break;
                 case "install": install(q.get("version")); break;
                 case "id": value = String.valueOf(TeraBox.linkId(q.get("link"))); break;
-                case "diagnose": value = api.diagnose(q.get("path"), "video".equals(q.get("kind"))); break;
+                case "diagnose": value = (trouble.isEmpty() ? "" : "first: " + trouble + "; ") + api.diagnose(q.get("path"), "video".equals(q.get("kind"))); break;
                 case "check": api.link(q.get("path"), true); break; // why a file will not play
                 case "verify":
                     if (!q.get("id").matches("[A-Za-z0-9_-]+")) throw new IOException("Unknown link.");

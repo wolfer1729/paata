@@ -277,13 +277,37 @@ final class TeraBox {
         return url;
     }
 
-    /** Opens the original file, renewing an expired link once. */
+    /**
+     * Opens the original file. Renews a link that no longer works, and asks again when the connection was lost:
+     * one that was kept open is often dead once the phone has changed networks.
+     */
     HttpURLConnection media(String path, String range) throws IOException, JSONException {
-        HttpURLConnection c = open(link(path, false), null, range);
-        int status = c.getResponseCode();
-        if (status < 400 || status == 416) return c;
-        c.disconnect();
-        return open(link(path, true), null, range);
+        long start = System.nanoTime();
+        boolean fresh = false;
+        for (int lost = 0; ; ) {
+            HttpURLConnection c;
+            try {
+                c = open(link(path, fresh), null, range);
+            } catch (ApiException e) {
+                if (!"NETWORK".equals(e.code) || ++lost > 2 || System.nanoTime() - start > 5_000_000_000L) throw e;
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException stop) {
+                    throw e;
+                }
+                continue;
+            }
+            int status = c.getResponseCode();
+            if (fresh || status == 416 || (status < 400 && !isMessage(c))) return c;
+            c.disconnect();
+            fresh = true;
+        }
+    }
+
+    /** Whether TeraBox sent words about a problem in place of the file. */
+    static boolean isMessage(HttpURLConnection c) {
+        String type = String.valueOf(c.getContentType()).toLowerCase(java.util.Locale.ROOT);
+        return type.startsWith("application/json") || type.startsWith("text/html");
     }
 
     /** Fetches the links of many of the account's own files in one go. */

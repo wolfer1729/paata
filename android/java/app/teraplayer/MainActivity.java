@@ -8,6 +8,8 @@ import android.content.IntentFilter;
 import android.content.Context;
 import android.content.BroadcastReceiver;
 import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
@@ -19,6 +21,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -41,6 +44,8 @@ public final class MainActivity extends Activity implements Platform {
     private static final int VERIFY = 2;
     private static final int UPLOAD = 3;
     private static final String INSTALL = "app.teraplayer.INSTALL";
+    /** The page is drawn behind the phone's own bars. */
+    private static final int BEHIND_BARS = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
 
     static LocalServer server; // also used by LoginActivity to confirm the session
 
@@ -48,7 +53,9 @@ public final class MainActivity extends Activity implements Platform {
     private LocalServer mine;
     private PlaybackService.Controls controls;
     private PlayerWebView web;
-    private volatile boolean inFront;
+    private volatile boolean inFront, playAsked;
+    private volatile String insets = "0,0"; // room for the phone's bars at the top and bottom, in the page's pixels
+    private int bars = BEHIND_BARS;
     private String userAgent;
     private SharedPreferences prefs;
     private View fullScreen;
@@ -58,12 +65,14 @@ public final class MainActivity extends Activity implements Platform {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        // not when Android brings back an old screen, which was opened long ago
+        if (state == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) onNewIntent(getIntent());
         IntentFilter results = new IntentFilter(INSTALL);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(installing, results, RECEIVER_NOT_EXPORTED);
         else registerReceiver(installing, results, "app.teraplayer.PRIVATE", null);
         web = new PlayerWebView(this);
         web.setBackgroundColor(0xFF121317);
-        setContentView(web);
+        setContentView(behindBars(web));
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -92,6 +101,27 @@ public final class MainActivity extends Activity implements Platform {
             }
             /** The page itself cannot tell, because it is kept "visible" to go on playing. */
             @JavascriptInterface public boolean inFront() { return inFront; }
+            /** Asks Android to put a widget on the home screen; false when this home screen cannot be asked. */
+            @JavascriptInterface public boolean addWidget(String size) {
+                Class<?> kind = PaataWidget.kind(size);
+                AppWidgetManager m = getSystemService(AppWidgetManager.class);
+                return kind != null && m != null && m.isRequestPinAppWidgetSupported()
+                        && m.requestPinAppWidget(new ComponentName(MainActivity.this, kind), null, null);
+            }
+            /** Whether the widget's play button opened the app; true only once. */
+            @JavascriptInterface public boolean playAsked() {
+                boolean asked = playAsked;
+                playAsked = false;
+                return asked;
+            }
+            @JavascriptInterface public String insets() { return insets; }
+            /** A light page needs dark signs in the phone's bars. */
+            @JavascriptInterface public void lightTheme(boolean on) {
+                runOnUiThread(() -> {
+                    bars = BEHIND_BARS | (on ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+                    if (fullScreen == null) getWindow().getDecorView().setSystemUiVisibility(bars);
+                });
+            }
             /** Starts the screen and its server afresh, when the server no longer answers. */
             @JavascriptInterface public void restart() { runOnUiThread(MainActivity.this::recreate); }
             @JavascriptInterface public void stopped() {
@@ -106,6 +136,8 @@ public final class MainActivity extends Activity implements Platform {
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onShowCustomView(View view, CustomViewCallback done) { enterFullScreen(view, done); }
             @Override public void onHideCustomView() { exitFullScreen(); }
+            /** Nothing, instead of Android's grey play sign while a video loads. */
+            @Override public Bitmap getDefaultVideoPoster() { return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888); }
         });
         try {
             if (server != null) server.close();
@@ -114,6 +146,29 @@ public final class MainActivity extends Activity implements Platform {
         } catch (IOException e) {
             web.loadData("The player could not start. Close it and try again.", "text/plain", "utf-8");
         }
+    }
+
+    /** Lets the page fill the whole screen and tells it how much the bars cover; the keyboard still makes it smaller. */
+    @SuppressWarnings("deprecation")
+    private View behindBars(View page) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF121317);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        getWindow().setStatusBarColor(0);
+        getWindow().setNavigationBarColor(0);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        getWindow().getDecorView().setSystemUiVisibility(bars);
+        root.setOnApplyWindowInsetsListener((v, i) -> {
+            int bottom = i.getSystemWindowInsetBottom();
+            boolean keyboard = bottom > i.getStableInsetBottom();
+            v.setPadding(i.getSystemWindowInsetLeft(), 0, i.getSystemWindowInsetRight(), keyboard ? bottom : 0);
+            float density = getResources().getDisplayMetrics().density;
+            insets = Math.round(i.getSystemWindowInsetTop() / density) + "," + (keyboard ? 0 : Math.round(bottom / density));
+            web.evaluateJavascript("window.setInsets && setInsets(" + insets + ")", null);
+            return i.consumeSystemWindowInsets();
+        });
+        return root;
     }
 
     private void updatePlayback(PlaybackService.Track t) {
@@ -138,6 +193,11 @@ public final class MainActivity extends Activity implements Platform {
         if (server == mine && mine != null && isFinishing()) { server.close(); server = null; }
         web.destroy();
         super.onDestroy();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getBooleanExtra("play", false)) playAsked = true; // the page asks for this when it is shown
     }
 
     @Override protected void onResume() {
@@ -191,7 +251,7 @@ public final class MainActivity extends Activity implements Platform {
         fullScreenDone = done;
         ((ViewGroup) getWindow().getDecorView()).addView(view, new ViewGroup.LayoutParams(-1, -1));
         view.setBackgroundColor(0xFF000000);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+        getWindow().getDecorView().setSystemUiVisibility(BEHIND_BARS | View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
@@ -201,7 +261,7 @@ public final class MainActivity extends Activity implements Platform {
         if (fullScreen == null) return;
         ((ViewGroup) getWindow().getDecorView()).removeView(fullScreen);
         fullScreen = null;
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        getWindow().getDecorView().setSystemUiVisibility(bars);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         fullScreenDone.onCustomViewHidden();
     }

@@ -18,7 +18,7 @@ const KINDS = {
 const extOf = (name) => name.slice(name.lastIndexOf('.') + 1).toLowerCase();
 const kindOf = (f) => (f.isDir ? 'folder' : Object.keys(KINDS).find((k) => KINDS[k].includes(extOf(f.name))));
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
-const mediaUrl = (path) => `media?path=${encodeURIComponent(path)}`;
+let mediaUrl = (path) => `media?path=${encodeURIComponent(path)}`;
 
 let view = 'all';
 let type = '';          // kind shown in All media, or '' for every kind
@@ -319,6 +319,23 @@ function signedIn() {
 }
 $('logout').onclick = () => menu('Sign out of TeraBox?', [['Sign out', signOut]]);
 const signOut = async () => { await call('logout'); signedInNow = false; drawSources(); };
+
+// ---------- home screen widget ----------
+$('widget-go').onclick = () => menu('Widget size', [['Small: song and buttons', 'small'], ['Bar: cover, song and buttons', 'bar'], ['Square: big cover, song and buttons', 'square'], ['Large: the same, wider', 'large']].map(([label, size]) => [label, () => {
+  if (!window.Android?.addWidget?.(size)) $('widget-info').textContent = 'Your home screen does not let apps add widgets. Touch and hold an empty place on the home screen, tap Widgets, and look for Paata.';
+}]));
+/** The widget's play button opened the app: goes on with the last song, then the ones played before it. */
+function playAsked() {
+  if (!window.Android?.playAsked?.()) return;
+  if (current && current.kind !== 'image') { setPlaying(true); return; }
+  const list = recent.filter(isPlayable);
+  if (!list.length) return toast('Choose a song first. Next time the widget plays it again.');
+  queue = list;
+  upNext = [];
+  history = [];
+  siblings = (library[list[0].source] || []).filter((x) => x.folder === list[0].folder);
+  play(list[0]);
+}
 
 // ---------- app update ----------
 let latest = null; // the newer version, once found
@@ -773,7 +790,7 @@ function saveChoices(files) {
 $('saving-go').onclick = () => (saving.error ? save([]) : unsave([...waiting.values()]));
 $('heart').onclick = () => { if (current) favourite(current); };
 /** The app calls this whenever it comes to the front. */
-window.appShown = () => { askLanguage(); if (waiting.size && saving.error) save([]); };
+window.appShown = () => { if (started) playAsked(); askLanguage(); if (waiting.size && saving.error) save([]); };
 
 function newPlaylist(files = []) {
   askName('New playlist', '', (name) => {
@@ -998,12 +1015,78 @@ function release() {
   video.removeAttribute('src');
   video.load();
 }
+/** Puts a blurred, darkened copy of the cover behind the app. Blurred once at a tiny size, so it costs nothing while scrolling. */
+function setArt(cover) {
+  const root = document.documentElement;
+  if ((root.dataset.art || '') === (cover || '')) return;
+  root.dataset.art = cover || '';
+  const none = () => { root.style.removeProperty('--art'); $('stage').classList.remove('pictured'); };
+  if (!cover) return none();
+  const from = thumbOf(cover);
+  const draw = () => {
+    if (root.dataset.art !== cover) return; // another song by now
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.filter = 'blur(5px) saturate(1.7) brightness(.55)';
+    g.drawImage(from, -10, -10, 84, 84); // past the edges, where a blur fades out
+    root.style.setProperty('--art', `url(${c.toDataURL()})`);
+    setSheet(from);
+    setHue(g.getImageData(0, 0, 64, 64).data);
+    $('stage').classList.add('pictured');
+  };
+  if (from.complete && from.naturalWidth) draw();
+  else {
+    from.addEventListener('load', draw, { once: true });
+    from.addEventListener('error', () => { if (root.dataset.art === cover) { root.dataset.art = ''; none(); } }, { once: true });
+  }
+}
+/** The main colour of the cover, for the theme that follows it: the direction in which its colours pull most. */
+function setHue(data) {
+  let x = 0, y = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+    x += r - (g + b) / 2;
+    y += (g - b) * Math.sqrt(3) / 2;
+  }
+  document.documentElement.style.setProperty('--hue', Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360));
+}
+/**
+ * What the full player shows around a song's cover: the cover again with its mirror image above and below, all blurred,
+ * so that the edges of the sharp one melt into it. Lies exactly behind the cover, three times as high.
+ */
+function setSheet(from) {
+  const size = 96, more = 16, style = $('stage').style;
+  const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d', { willReadFrequently: true })]; };
+  const [sharp, s] = canvas(size + 2 * more, 3 * size); // wider, as a blur fades out at the edges
+  const { naturalWidth: w, naturalHeight: h } = from, side = Math.min(w, h);
+  for (const x of [-1, 0, 1]) {
+    for (const y of [-1, 0, 1]) {
+      s.setTransform(x ? -1 : 1, 0, 0, y ? -1 : 1, more + size * (x ? x + 1 : 0), size * (y ? y + 2 : 1));
+      s.drawImage(from, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+    }
+  }
+  const [soft, g] = canvas(size, 3 * size);
+  g.filter = 'blur(7px) saturate(1.25)';
+  g.drawImage(sharp, -more, 0);
+  style.setProperty('--sheet', `url(${soft.toDataURL('image/jpeg', 0.92)})`);
+  /** How black the shade must be there for white words to stand out, from the brightest spot. */
+  const shade = (y1, y2) => {
+    const { data } = g.getImageData(0, y1, size, y2 - y1);
+    let most = 0;
+    for (let i = 0; i < data.length; i += 4) most = Math.max(most, 0.2126 * data[i] ** 2.2 + 0.7152 * data[i + 1] ** 2.2 + 0.0722 * data[i + 2] ** 2.2);
+    return Math.max(0.15, 1 - 0.3 / (most ** (1 / 2.2) / 255 || 1)).toFixed(2);
+  };
+  style.setProperty('--shade', shade(172, 260));
+  style.setProperty('--top-shade', shade(38, 96));
+}
 /** Name, album and cover of the current file, in both players. */
 function showCurrent() {
   const f = current, cover = coverOf(f);
-  $('from').textContent = tags[f.path]?.album || sources.find((x) => x.id === f.source)?.name || '';
+  $('from').textContent = $('album').textContent = tags[f.path]?.album || sources.find((x) => x.id === f.source)?.name || '';
   $('mini-name').textContent = $('now').textContent = titleOf(f);
   fillThumb($('mini-thumb'), cover, f.kind);
+  setArt(cover);
   fillThumb($('placeholder'), cover, 'audio', true);
   showHeart();
   document.title = `${titleOf(f)} – Paata`;
@@ -1022,6 +1105,8 @@ function play(f, addToHistory = true) {
   current = f;
   $('shell').classList.remove('empty');
   playId++;
+  tries = failedAt = 0;
+  mending = false;
   steppedOn = false;
   release();
   clearSubtitles();
@@ -1039,7 +1124,8 @@ function play(f, addToHistory = true) {
   if (f.kind === 'video') loadSubtitles(f);
   start(positions[f.path] || 0);
 }
-function start(at) {
+function start(at, go = true) {
+  wanted = go;
   const q = $('quality').value;
   const streams = ['1080', '720', '480', '360'];
   if (isSaved(current)) attempts = current.kind === 'video' && !current.path.startsWith('share:') ? ['original', '720', '480', '360'] : ['original'];
@@ -1048,39 +1134,79 @@ function start(at) {
   // Auto prefers TeraBox's converted stream: it plays formats Chromium cannot decode.
   else if (q === 'auto') attempts = ['720', '480', '360', 'original'];
   else attempts = [...streams.slice(streams.indexOf(q)), 'original'];
-  tryNext(at);
+  tryNext(at, go);
 }
-/** Nothing worked, so find out why and offer the way on. */
-async function explain(id) {
-  const item = current;
-  say('Could not play this file. Checking why…');
+const PAUSES = [400, 1500, 4000]; // before a file is tried again
+let tries = 0, failedAt = 0, skipped = 0;
+// A player that failed counts as paused, so what the user wants is kept here while Paata tries again (mending).
+let wanted = false, mending = false;
+const isPlaying = () => (mending ? wanted : !video.paused);
+function setPlaying(on) {
+  if (!current || current.kind === 'image') return;
+  if (mending) { wanted = on; setBusy(on); syncPlay(); report(); }
+  else if (on && video.error) play(current);
+  else if (on) video.play().catch(() => {});
+  else video.pause();
+}
+video.addEventListener('play', () => { wanted = true; });
+video.addEventListener('pause', () => { if (video.paused && !video.error && !mending) wanted = false; });
+for (const e of ['loadeddata', 'playing']) video.addEventListener(e, () => { mending = false; syncPlay(); });
+/**
+ * Every way to play the file failed. Mostly that is a short gap in the connection, so this first tries again quietly,
+ * from the same moment. Only then does it say what is wrong, or move on when the file came up by itself.
+ */
+async function recover(id, at) {
+  const item = current, mine = () => id === playId;
+  const giveUp = (...message) => { mending = false; say(...message); setBusy(false); syncPlay(); tell(); };
+  mending = item.kind !== 'image';
+  const why = video.error ? `${video.error.code} ${video.error.message}` : 'no error';
+  const unreadable = video.error?.code === 3 || /DEMUXER|DECODE/i.test(why); // the file arrived, so asking again does not help
+  if (at > failedAt + 5) tries = 0;
+  failedAt = at;
+  setTimeout(() => { if (mine() && mending) setBusy(wanted); });
   const { error } = await call('check', { path: item.path });
-  if (id !== playId) return;
-  const next = error?.code === 'NETWORK' && nextSaved();
-  if (next) { toast('No internet. Playing saved files.'); play(next); steppedOn = true; return; }
-  if (error?.code === 'NETWORK' && isSaved(item)) return say('The copy on this phone could not be played. Remove it from this phone, then save it again.');
-  if (!error) {
-    const player = video.error ? `player: ${video.error.code} ${video.error.message}` : 'player: no error';
-    const { value, error: failed } = await call('diagnose', { path: item.path, kind: item.kind });
-    if (id !== playId) return;
-    const details = `${failed ? failed.message : value}; ${player}`;
-    console.log(`Paata playback: ${details}`);
-    say(`Could not play this file.\nDetails: ${details}`, 'Try again', () => play(item));
+  if (!mine()) return;
+  const offline = error?.code === 'NETWORK';
+  if (offline) {
+    const next = nextSaved();
+    if (next) { toast('No internet. Playing saved files.'); play(next); steppedOn = true; return; }
+    if (isSaved(item)) return giveUp('The copy on this phone could not be played. Remove it from this phone, then save it again.');
   }
-  else if (error.code === 'LOGIN') say(error.message, 'Sign in', signIn);
-  else if (error.code === 'VERIFY' && item.source && !isOwn(item.source)) say(error.message, 'Open on TeraBox', () => call('verify', { id: item.source }));
-  else say(error.message, 'Try again', () => play(item));
+  if (!unreadable && (offline || ((!error || error.code === 'API') && tries < PAUSES.length))) {
+    if (offline && tries) say('No connection to TeraBox. This goes on by itself when the internet is back.', 'Try again', () => play(item));
+    await new Promise((r) => { setTimeout(r, PAUSES[Math.min(tries++, PAUSES.length - 1)]); window.addEventListener('online', r, { once: true }); });
+    if (!mine()) return;
+    if (item.kind === 'image') $('image').src = mediaUrl(item.path); else start(at, wanted);
+    return;
+  }
+  const needsYou = error?.code === 'LOGIN' || error?.code === 'VERIFY'; // and so would the next song
+  if (steppedOn && !needsYou && repeat !== 'one' && skipped < 5) {
+    step(1, true);
+    if (!mine()) { skipped++; toast(`Skipped ${titleOf(item)}, which could not be played.`); return; }
+  }
+  if (!error) {
+    const { value, error: failed } = await call('diagnose', { path: item.path, kind: item.kind });
+    if (!mine()) return;
+    const details = `${failed ? failed.message : value}; player: ${why}`;
+    console.log(`Paata playback: ${details}`);
+    giveUp(`Could not play this file.\nDetails: ${details}`, 'Try again', () => play(item));
+  }
+  else if (error.code === 'LOGIN') giveUp(error.message, 'Sign in', signIn);
+  else if (error.code === 'VERIFY' && item.source && !isOwn(item.source)) giveUp(error.message, 'Open on TeraBox', () => call('verify', { id: item.source }));
+  else giveUp(error.message, 'Try again', () => play(item));
 }
-function tryNext(at) {
+video.addEventListener('playing', () => { skipped = 0; if (!$('message').hidden) say(''); });
+/** Tries the next way to play; go is false when the user has paused meanwhile. */
+function tryNext(at, go = true) {
   const source = attempts.shift();
   const id = playId;
-  if (!source) return explain(id); // before release(), which would clear video.error
+  if (!source) return recover(id, at); // before release(), which would clear video.error
   release();
   let failed = false;
   const fail = () => {
     if (failed || id !== playId) return;
     failed = true;
-    tryNext(video.currentTime || at);
+    tryNext(video.currentTime || at, wanted);
   };
   if (source === 'original') {
     video.src = mediaUrl(current.path);
@@ -1101,9 +1227,10 @@ function tryNext(at) {
     hls.attachMedia(video);
   }
   video.defaultPlaybackRate = video.playbackRate = Number($('speed').value);
-  video.play().catch(() => {}); // failures arrive through the error events
+  if (go) video.play().catch(() => {}); // failures arrive through the error events
 }
-$('image').addEventListener('error', () => { if (current?.kind === 'image') explain(playId); });
+$('image').addEventListener('load', () => { if (current?.kind === 'image') say(''); });
+$('image').addEventListener('error', () => { if (current?.kind === 'image') recover(playId, 0); });
 
 // ---------- subtitles: an .srt or .vtt beside the video ----------
 function clearSubtitles() {
@@ -1141,10 +1268,7 @@ function showSubtitles(on) {
 }
 
 // ---------- controls ----------
-const toggle = () => {
-  if (!current || current.kind === 'image') return;
-  if (video.paused) video.play().catch(() => {}); else video.pause();
-};
+const toggle = () => setPlaying(!isPlaying());
 const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen());
 const setVolume = (v) => { video.volume = Math.min(1, Math.max(0, v)); video.muted = false; };
 const nudge = (s) => { if (video.duration) video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + s)); };
@@ -1181,9 +1305,10 @@ $('seek').oninput = () => { if (video.duration) video.currentTime = ($('seek').v
 
 const syncPlay = () => {
   for (const id of ['play', 'mini-play']) {
-    setIcon(id, video.paused ? 'play' : 'pause');
-    $(id).setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+    setIcon(id, isPlaying() ? 'pause' : 'play');
+    $(id).setAttribute('aria-label', isPlaying() ? 'Pause' : 'Play');
   }
+  $('stage').classList.toggle('playing', !video.paused);
 };
 /** The small player's second line: trouble, loading, or where the file is from. */
 function syncMini() {
@@ -1192,8 +1317,8 @@ function syncMini() {
   $('mini-meta').classList.toggle('error', trouble);
 }
 function setBusy(on) { document.body.classList.toggle('busy', on); syncMini(); }
-for (const e of ['loadstart', 'waiting', 'seeking']) video.addEventListener(e, () => setBusy(!video.paused));
-for (const e of ['playing', 'pause', 'seeked', 'emptied', 'error']) video.addEventListener(e, () => setBusy(false));
+for (const e of ['loadstart', 'waiting', 'seeking']) video.addEventListener(e, () => setBusy(isPlaying()));
+for (const e of ['playing', 'pause', 'seeked', 'emptied', 'error']) video.addEventListener(e, () => setBusy(mending && wanted));
 function openPlayer(on) {
   if (!on && document.fullscreenElement) document.exitFullscreen();
   $('stage').classList.toggle('open', on);
@@ -1201,6 +1326,40 @@ function openPlayer(on) {
 }
 $('mini-open').onclick = () => openPlayer(true);
 $('collapse').onclick = () => openPlayer(false);
+
+// The full player also closes by sliding it down: it follows the finger, and springs back if let go early.
+let drag = null; // { x, y, on, path: [[time, how far down]] } while a finger may be sliding it
+function endDrag(close) {
+  const { on } = drag || {};
+  drag = null;
+  if (!on) return;
+  $('stage').style.transition = $('stage').style.transform = '';
+  if (close) openPlayer(false);
+}
+$('stage').addEventListener('touchstart', (e) => {
+  endDrag(false);
+  const t = e.touches[0];
+  if (e.touches.length > 1 || document.fullscreenElement || e.target.closest('#seek, #message') || $('controls').scrollTop > 0) return;
+  drag = { x: t.clientX, y: t.clientY, on: false, path: [[e.timeStamp, 0]] };
+}, { passive: true });
+$('stage').addEventListener('touchmove', (e) => {
+  if (!drag) return;
+  const x = e.touches[0].clientX - drag.x, y = e.touches[0].clientY - drag.y;
+  if (!drag.on && (!e.cancelable || y <= Math.abs(x))) { if (y || x) drag = null; return; } // sideways or up
+  drag.on = true;
+  e.preventDefault(); // so that letting go does not press a button
+  const by = Math.max(0, y);
+  drag.path.push([e.timeStamp, by]);
+  $('stage').style.transition = 'none';
+  $('stage').style.transform = `translateY(${by}px)`;
+}, { passive: false });
+$('stage').addEventListener('touchend', (e) => {
+  if (!drag) return;
+  const [, by] = drag.path.at(-1), [at, from] = drag.path.find(([t]) => e.timeStamp - t < 100) || [0, by];
+  const speed = (by - from) / Math.max(1, e.timeStamp - at);
+  endDrag(by > 40 && by + speed * 200 > 140); // far enough, or quick enough to get there
+});
+$('stage').addEventListener('touchcancel', () => endDrag(false));
 $('now-more').onclick = () => { if (current && isPlayable(current)) choosePlaylist([current]); };
 video.addEventListener('play', syncPlay);
 video.addEventListener('emptied', syncPlay);
@@ -1214,6 +1373,7 @@ const syncTime = () => {
   $('total').textContent = clock(video.duration);
   const done = video.duration ? video.currentTime / video.duration : 0;
   $('seek').value = done * 1000;
+  $('seek').style.setProperty('--done', `${done * 100}%`);
   $('mini-bar').style.transform = `scaleX(${done})`;
 };
 for (const e of ['timeupdate', 'durationchange', 'emptied']) video.addEventListener(e, syncTime);
@@ -1232,14 +1392,48 @@ $('stage').addEventListener('pointerdown', () => { wasIdle = $('stage').classLis
 $('stage').addEventListener('pointermove', wake);
 document.addEventListener('fullscreenchange', wake);
 
+// ---------- themes ----------
+// Their colours are in style.css. The look is how the full player shows a song: poster, wide, tile or disc.
+const THEMES = [
+  ['poster', 'Poster', 'poster'], ['glass', 'Golden glass', 'tile'], ['royal', 'Royal gold', 'tile'], ['midnight', 'Pure black', 'wide'], ['aurora', 'Aurora', 'tile'],
+  ['vinyl', 'Vinyl', 'disc'], ['emerald', 'Emerald palace', 'tile'], ['rose', 'Rose', 'tile'], ['ocean', 'Deep sea', 'tile'], ['neon', 'Neon night', 'tile'],
+  ['chroma', 'Song colours', 'wide'], ['paper', 'Paper', 'tile', true], ['lavender', 'Lavender', 'tile', true], ['clay', 'Soft clay', 'disc', true], ['retro', 'Cassette', 'tile', true],
+];
+function setTheme(name) {
+  const [id, , look, light = false] = THEMES.find(([t]) => t === name) || THEMES[0];
+  Object.assign(document.documentElement.dataset, { theme: id, look });
+  localStorage.setItem('theme', id);
+  window.Android?.lightTheme?.(light); // the phone's own signs must be dark on a light page
+  for (const b of $('themes').children) b.setAttribute('aria-checked', b.dataset.pick === id);
+}
+for (const [id, name, look] of THEMES) {
+  const b = document.createElement('button'), sample = document.createElement('span');
+  b.dataset.pick = id;
+  b.setAttribute('role', 'radio');
+  sample.className = 'sample';
+  Object.assign(sample.dataset, { theme: id, look });
+  for (const part of ['art', 'line', 'bar', 'dot']) { const e = document.createElement('span'); e.className = part; sample.append(e); }
+  b.append(sample, Object.assign(document.createElement('span'), { className: 'label', textContent: name }));
+  b.onclick = () => setTheme(id);
+  $('themes').append(b);
+}
+setTheme(localStorage.getItem('theme'));
+
 // ---------- Android ----------
+/** The page is drawn behind the phone's own bars; this is the room they take at the top and bottom. */
+window.setInsets = (top, bottom) => {
+  document.documentElement.style.setProperty('--top', `${top}px`);
+  document.documentElement.style.setProperty('--bottom', `${bottom}px`);
+};
+if (window.Android?.insets) setInsets(...Android.insets().split(','));
 const keepScreenOn = () => window.Android?.keepScreenOn(!video.paused && current?.kind === 'video');
 for (const e of ['playing', 'pause', 'ended', 'emptied']) video.addEventListener(e, keepScreenOn);
 // Keeps playback going with the screen off, and feeds the lock screen controls.
-function report() {
-  if (current && current.kind !== 'image' && video.readyState > 0) {
+function report() { if (current && current.kind !== 'image' && video.readyState > 0) tell(); }
+function tell() {
+  if (current && current.kind !== 'image') {
     const t = tags[current.path];
-    window.Android?.nowPlaying(titleOf(current), !video.paused, video.currentTime, video.duration || 0, video.playbackRate, t?.album || '', coverOf(current) || '');
+    window.Android?.nowPlaying(titleOf(current), isPlaying(), video.currentTime, video.duration || 0, video.playbackRate, t?.album || '', coverOf(current) || '');
   }
 }
 for (const e of ['loadedmetadata', 'durationchange', 'playing', 'pause', 'seeked', 'ratechange']) video.addEventListener(e, report);
@@ -1271,6 +1465,7 @@ async function begin() {
   $('version').textContent = `You have Paata ${value.version}.`;
   $('host').replaceChildren(...value.hosts.map((h) => new Option(new URL(h).host, h)));
   show(sources.length ? 'all' : 'sources');
+  playAsked();
   if (waiting.size) save([]);
   await tidyTags();
   refreshAll();
@@ -1298,7 +1493,7 @@ async function reload() {
     reading = 0;
     for (const id of Object.keys(progress)) delete progress[id];
     if (waiting.size) save([]);
-    const stuck = current && (!$('message').hidden || (current.kind !== 'image' && !video.paused && video.readyState < 3));
+    const stuck = current && (!$('message').hidden || (current.kind !== 'image' && isPlaying() && video.readyState < 3));
     if (stuck) play(current);
     await tidyTags();
     refreshAll();

@@ -31,6 +31,34 @@
             android:exported="false"
             android:theme="@style/Login"
             android:windowSoftInputMode="adjustResize" />
+        <receiver
+            android:name=".PaataWidget$Small"
+            android:exported="false"
+            android:label="Paata small">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_small" />
+        </receiver>
+        <receiver
+            android:name=".PaataWidget$Bar"
+            android:exported="false"
+            android:label="Paata bar">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_bar" />
+        </receiver>
+        <receiver
+            android:name=".PaataWidget$Square"
+            android:exported="false"
+            android:label="Paata square">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_square" />
+        </receiver>
+        <receiver
+            android:name=".PaataWidget$Large"
+            android:exported="false"
+            android:label="Paata large">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_large" />
+        </receiver>
         <service
             android:name=".SaveService"
             android:exported="false"

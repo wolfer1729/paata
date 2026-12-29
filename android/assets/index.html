@@ -102,6 +102,8 @@
   </section>
 
   <section id="settings-view" hidden>
+    <h2>Theme</h2>
+    <div id="themes" role="radiogroup" aria-label="Theme"></div>
     <h2>TeraBox account</h2>
     <div class="card">
       <p id="account"></p>
@@ -112,6 +114,11 @@
       </div>
       <button id="logout">Sign out</button>
       <p class="error" id="signin-error" role="alert"></p>
+    </div>
+    <h2>Home screen widget</h2>
+    <div class="card">
+      <p id="widget-info">Shows the song that is playing, with previous, play and next. To change its size later, touch and hold the widget. The Paata icon can be made larger too, but it only opens the app.</p>
+      <button id="widget-go">Add a widget</button>
     </div>
     <h2>App update</h2>
     <div class="card">
@@ -155,6 +162,7 @@
   <div id="controls">
     <div id="heading">
       <div id="now">Nothing playing</div>
+      <div id="album"></div>
       <button id="heart" class="icon" aria-label="Favourite" aria-pressed="false"><svg><use href="#i-heart"/></svg></button>
       <button id="full" class="icon" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
     </div>
